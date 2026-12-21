@@ -77,9 +77,51 @@ scripts/install.sh
 | `sarust-packer-aarch64-unknown-linux-gnu` | Linux ARM64 | `.tar.gz` + `.deb` (arm64) |
 | `sarust-packer-aarch64-apple-darwin` | macOS Apple Silicon | `.tar.gz` |
 | `sarust-packer-x86_64-apple-darwin` | macOS Intel | `.tar.gz` |
+| `sarust-packer-aarch64-linux-android` | Android (Termux) | `.tar.gz` (biner Bionic) |
 
 Paket `.deb` memasang `sarust-packer` ke `/usr/bin` + dokumentasi di
 `/usr/share/doc/sarust-packer`; tarball memakai layout `bin/` + `docs/`.
+
+## Pakai di Termux (tanpa PC)
+
+Packer juga tersedia sebagai biner Android (`aarch64-linux-android`) yang bisa
+dijalankan langsung dari Termux di HP.
+
+```bash
+# 1. Siapkan Termux + izin storage
+pkg install tar unzip
+termux-setup-storage
+
+# 2. Ambil artefak sarust-packer-aarch64-linux-android dari halaman Actions
+#    (unduh lewat browser HP), lalu ekstrak ke HOME — jangan di /sdcard
+#    (partisi noexec, biner tidak bisa dieksekusi):
+cd ~ && mkdir -p bin
+tar -xzf ~/storage/download/sarust-packer-*-aarch64-linux-android.tar.gz
+cp sarust-packer-*-aarch64-linux-android/bin/sarust-packer ~/bin/
+chmod +x ~/bin/sarust-packer
+
+# 3. Siapkan folder asal (isi OBB + modpack) di folder yang bisa dibaca.
+#    Android/data tidak bisa diakses langsung di Android 11+ (PRD 7.1) —
+#    salin/ekstrak isinya lebih dulu. OBB = arsip zip:
+mkdir -p ~/kerja && cd ~/kerja
+unzip -q ~/storage/shared/Android/obb/<paket>/main.*.obb  -d <folder-asal>
+unzip -q ~/storage/shared/Android/obb/<paket>/patch.*.obb -d <folder-asal>
+# lalu timpa dengan isi modpack milikmu bila ada
+
+# 4. Build arsip langsung ke folder perangkat:
+~/bin/sarust-packer build <folder-asal> \
+    --out ~/storage/shared/sarust/modpack/<folder-asal>
+```
+
+Biner CI di-link terhadap Bionic Android (API 24+) sehingga langsung jalan di
+Termux. Alternatif tanpa unduh artefak — compile dari sumber di HP:
+
+```bash
+pkg install git rust clang make
+git clone https://github.com/reyhanitsme/gtasa-wrust && cd gtasa-wrust
+cargo build --release -p sarust-packer
+# hasil: target/release/sarust-packer
+```
 
 ## Penyimpanan di perangkat
 

@@ -45,6 +45,7 @@ jobs:
           - { os: windows-latest, triple: x86_64-pc-windows-msvc }
           - { os: ubuntu-latest,  triple: x86_64-unknown-linux-gnu }
           - { os: ubuntu-latest,  triple: aarch64-unknown-linux-gnu, cross: true }
+          - { os: ubuntu-latest,  triple: aarch64-linux-android, ndk: true }
           - { os: macos-latest,   triple: aarch64-apple-darwin }
           - { os: macos-latest,   triple: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
@@ -63,10 +64,28 @@ jobs:
         if: matrix.cross
         run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
+      - name: Pasang NDK (Android/Termux)
+        if: matrix.ndk
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26c
+
+      - name: Pasang cargo-ndk (Android/Termux)
+        if: matrix.ndk
+        run: cargo install cargo-ndk
+
       - name: Build packer (release)
+        if: ${{ !matrix.ndk }}
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: cargo build --release -p sarust-packer --target ${{ matrix.triple }}
+
+      - name: Build packer Android/Termux (release)
+        if: matrix.ndk
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk --target arm64-v8a build --release -p sarust-packer
 
       - name: Kemas (tar.gz / zip / deb)
         shell: bash

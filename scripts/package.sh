@@ -3,6 +3,7 @@
 #   - semua platform : .tar.gz (bin/ + docs/ + LICENSE + README)
 #   - Windows        : .zip (isi sama)
 #   - Linux          : .deb (usr/bin + usr/share/doc)
+#   - Android/Termux : .tar.gz saja (biner Bionic; jangan jadikan deb)
 # Pakai: scripts/package.sh <rust-triple>   (setelah cargo build --target)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -44,8 +45,9 @@ print(f"dibuat: {dist}/{name}.zip")
 PYEOF
 fi
 
-# --- .deb untuk Linux (folder FHS: /usr/bin + /usr/share/doc) ---
-if [[ "$TRIPLE" == *linux* ]]; then
+# --- .deb untuk Linux desktop (folder FHS: /usr/bin + /usr/share/doc) ---
+# (sengaja tidak untuk *android*: biner Bionic untuk Termux, cukup tar.gz)
+if [[ "$TRIPLE" == *linux* && "$TRIPLE" != *android* ]]; then
     case "$TRIPLE" in
         aarch64*) DEBARCH=arm64 ;;
         x86_64*)  DEBARCH=amd64 ;;
