@@ -14,3 +14,5 @@ path = "src/lib.rs"
 
 # M2+: android-activity + android_logger; sarust-engine.
 [dependencies]
+jni = "0.21"
+sarust-packer.workspace = true

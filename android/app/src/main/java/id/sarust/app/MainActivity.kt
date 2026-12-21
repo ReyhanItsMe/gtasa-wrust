@@ -2,6 +2,7 @@ package id.sarust.app
 
 import android.app.Activity
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -12,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -46,6 +48,16 @@ class MainActivity : Activity() {
     private var stage: Stage = Stage.INTRO_PRIXMA
     private lateinit var statusText: TextView
     private val handler = Handler(Looper.getMainLooper())
+
+    // Kompiler aset (menu utama).
+    private var srcPath: String = ""
+    private var dstPath: String = ""
+    private var compiling = false
+    private lateinit var srcLabel: TextView
+    private lateinit var dstLabel: TextView
+    private lateinit var compileBtn: Button
+    private lateinit var compileBar: ProgressBar
+    private lateinit var compileStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -315,29 +327,73 @@ class MainActivity : Activity() {
 
     private fun showMenu() {
         stage = Stage.MENU
+        muatPilihan()
         val root = baseLayout()
         root.gravity = Gravity.CENTER_HORIZONTAL
-        root.addView(ImageView(this).apply {
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        body.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84))
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
         })
-        root.addView(spacer(12))
-        root.addView(mkText("Masuk menu berhasil", 28f, 0xFF8CE99A.toInt(), bold = true))
-        root.addView(spacer(6))
-        root.addView(mkText(
-            "Alur loading awal selesai. Menu penuh dan start game menyusul di milestone berikutnya.",
-            12f, 0xFFB5B5B5.toInt()
+        body.addView(spacer(8))
+        body.addView(mkText("Masuk menu berhasil", 24f, 0xFF8CE99A.toInt(), bold = true))
+        body.addView(spacer(4))
+        body.addView(mkText(
+            "Menu penuh dan start game menyusul di milestone berikutnya.",
+            11f, 0xFFB5B5B5.toInt()
         ))
-        root.addView(spacer(18))
+        body.addView(spacer(10))
 
         statusText = TextView(this).apply {
-            textSize = 13f
+            textSize = 11f
             setTextColor(0xFFE0E0E0.toInt())
             gravity = Gravity.START
-            layoutParams = LinearLayout.LayoutParams(dp(560), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(640), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        root.addView(statusText)
-        root.addView(spacer(14))
+        body.addView(statusText)
+        body.addView(spacer(12))
+
+        // ---- Kompiler aset ----
+        body.addView(mkText("Kompiler aset", 15f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(mkText(
+            "Pilih folder asal (isi OBB + modpack) dan folder output, lalu tekan compile.",
+            11f, 0xFFB5B5B5.toInt()
+        ))
+        body.addView(spacer(8))
+
+        body.addView(folderRow("Asal  :", REQ_PICK_SRC))
+        body.addView(spacer(4))
+        body.addView(folderRow("Output:", REQ_PICK_DST))
+        body.addView(spacer(8))
+
+        compileBtn = Button(this).apply {
+            text = "Mulai compile"
+            setOnClickListener { mulaiCompile() }
+        }
+        body.addView(compileBtn)
+        body.addView(spacer(6))
+
+        compileBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(dp(640), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        body.addView(compileBar)
+        body.addView(spacer(4))
+
+        compileStatus = TextView(this).apply {
+            textSize = 11f
+            setTextColor(0xFFE0E0E0.toInt())
+            gravity = Gravity.START
+            text = "Siap."
+            layoutParams = LinearLayout.LayoutParams(dp(640), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        body.addView(compileStatus)
+        body.addView(spacer(10))
 
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -357,10 +413,181 @@ class MainActivity : Activity() {
             text = "Periksa ulang"
             setOnClickListener { refreshStatus() }
         })
-        root.addView(buttons)
+        body.addView(buttons)
 
+        scroll.addView(body)
+        root.addView(scroll)
         setContentView(root)
         refreshStatus()
+    }
+
+    /** Satu baris pemilih folder: label + path + tombol Pilih. */
+    private fun folderRow(label: String, reqCode: Int): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(640), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(0xFFB5B5B5.toInt())
+            layoutParams = LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        val pathView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(0xFFE0E0E0.toInt())
+            gravity = Gravity.START
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        // Isi dari nilai tersimpan bila ada, lalu ikat ke field untuk pembaruan.
+        val tersimpan = if (reqCode == REQ_PICK_SRC) srcPath else dstPath
+        pathView.text = if (tersimpan.isEmpty()) "(belum dipilih)" else tersimpan
+        if (reqCode == REQ_PICK_SRC) srcLabel = pathView else dstLabel = pathView
+        row.addView(pathView)
+        row.addView(Button(this).apply {
+            text = "Pilih"
+            textSize = 11f
+            setOnClickListener { pickFolder(reqCode) }
+        })
+        return row
+    }
+
+    // =====================================================================
+    // Kompiler aset: pilih folder, jalankan build native, tampilkan progres
+    // =====================================================================
+
+    private fun pickFolder(reqCode: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        try {
+            startActivityForResult(i, reqCode)
+        } catch (e: Exception) {
+            compileStatus.text = "Tidak ada pemilih folder: ${e.message}"
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val path = treeUriToPath(uri)
+        if (path == null) {
+            compileStatus.text =
+                "Folder tidak dikenali — pilih dari penyimpanan internal (biasanya \"Internal storage\")."
+            return
+        }
+        when (requestCode) {
+            REQ_PICK_SRC -> {
+                srcPath = path
+                srcLabel.text = path
+                if (dstPath.isEmpty()) {
+                    dstPath = File(sarustDir(), "modpack/${File(path).name}").absolutePath
+                    dstLabel.text = dstPath
+                }
+                simpanPilihan()
+            }
+            REQ_PICK_DST -> {
+                dstPath = path
+                dstLabel.text = path
+                simpanPilihan()
+            }
+        }
+    }
+
+    /** Terjemahkan uri tree SAF (mis. "primary:Download/x") ke path absolut. */
+    private fun treeUriToPath(uri: Uri): String? {
+        val docId = try {
+            DocumentsContract.getTreeDocumentId(uri)
+        } catch (e: Exception) {
+            return null
+        }
+        val bagi = docId.split(":", limit = 2)
+        if (bagi[0] != "primary") return null
+        val base = Environment.getExternalStorageDirectory().absolutePath
+        val rel = bagi.getOrElse(1) { "" }
+        return if (rel.isEmpty()) base else "$base/$rel"
+    }
+
+    private fun prefs(): SharedPreferences = getSharedPreferences("sarust", MODE_PRIVATE)
+
+    private fun simpanPilihan() {
+        prefs().edit().putString("src", srcPath).putString("dst", dstPath).apply()
+    }
+
+    private fun muatPilihan() {
+        srcPath = prefs().getString("src", "") ?: ""
+        dstPath = prefs().getString("dst", "") ?: ""
+    }
+
+    private fun mulaiCompile() {
+        if (compiling) return
+        if (!hasFilePermission()) {
+            compileStatus.text = "Berikan izin akses file dulu (tombol di bawah)."
+            return
+        }
+        if (srcPath.isEmpty() || !File(srcPath).isDirectory) {
+            compileStatus.text = "Folder asal belum dipilih / tidak ditemukan."
+            return
+        }
+        if (dstPath.isEmpty()) {
+            compileStatus.text = "Folder output belum dipilih."
+            return
+        }
+        compiling = true
+        compileBtn.isEnabled = false
+        compileBar.progress = 0
+        compileBar.isIndeterminate = true
+        compileStatus.text = "Menyiapkan…"
+        handler.post(pollCompile)
+        Thread {
+            val rc = try {
+                System.loadLibrary("sarust")
+                nativeBuild(srcPath, dstPath)
+            } catch (t: Throwable) {
+                -1
+            }
+            runOnUiThread {
+                compiling = false
+                compileBtn.isEnabled = true
+                compileBar.isIndeterminate = false
+                val ringkas = try {
+                    nativeBuildSummary()
+                } catch (t: Throwable) {
+                    t.toString()
+                }
+                if (rc == 0) {
+                    compileBar.progress = compileBar.max
+                    compileStatus.text = "Selesai. $ringkas"
+                } else if (rc == 2) {
+                    compileStatus.text = "Build lain masih berjalan — tunggu selesai."
+                } else {
+                    compileStatus.text = ringkas.ifEmpty { "Gagal (kode $rc)." }
+                }
+            }
+        }.start()
+    }
+
+    private val pollCompile = object : Runnable {
+        override fun run() {
+            if (!compiling) return
+            try {
+                val p = nativeBuildProgress().split("|", limit = 4)
+                val done = p[0].toIntOrNull() ?: 0
+                val total = p[1].toIntOrNull() ?: 0
+                val fase = p.getOrElse(2) { "" }
+                val pesan = p.getOrElse(3) { "" }
+                if (total > 0) {
+                    compileBar.isIndeterminate = false
+                    compileBar.max = total
+                    compileBar.progress = done
+                    compileStatus.text = "[$fase] $done/$total — $pesan"
+                } else {
+                    compileStatus.text = "[$fase] $pesan"
+                }
+            } catch (_: Throwable) {
+            }
+            handler.postDelayed(this, 250)
+        }
     }
 
     // =====================================================================
@@ -480,6 +707,15 @@ class MainActivity : Activity() {
     /** Didefinisikan di crates/android-entry (lib "sarust" -> libsarust.so). */
     private external fun nativeEngineVersion(): Int
 
+    /** Jalankan kompiler aset: 0 = berhasil, 1 = gagal, 2 = sibuk, 3 = argumen salah. */
+    private external fun nativeBuild(src: String, dst: String): Int
+
+    /** Progres terkini: "done|total|fase|pesan". */
+    private external fun nativeBuildProgress(): String
+
+    /** Ringkasan hasil build terakhir. */
+    private external fun nativeBuildSummary(): String
+
     // =====================================================================
     // Pembantu tampilan
     // =====================================================================
@@ -517,6 +753,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_STORAGE = 1001
+        private const val REQ_PICK_SRC = 1002
+        private const val REQ_PICK_DST = 1003
 
         private val LOADING_STEPS = listOf(
             "Memeriksa izin penyimpanan…",

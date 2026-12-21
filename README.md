@@ -82,7 +82,16 @@ scripts/install.sh
 Paket `.deb` memasang `sarust-packer` ke `/usr/bin` + dokumentasi di
 `/usr/share/doc/sarust-packer`; tarball memakai layout `bin/` + `docs/`.
 
-## Pakai di Termux (tanpa PC)
+## Kompiler di dalam aplikasi
+
+APK sarust sudah membawa kompiler asetnya sendiri — **tanpa PC, tanpa Termux**.
+Di menu utama: tekan **Pilih** pada baris *Asal* (folder isi OBB + modpack) dan
+*Output* (default: `sarust/modpack/<nama-folder-asal>`), lalu tekan **Mulai
+compile**. Tersedia progress bar + status per berkas; hasilnya arsip
+`<nama-folder-asal>.sarust` + `build-report.txt`, aturan seleksi varian GPU
+sama persis dengan CLI.
+
+## Alternatif: packer dari Termux atau PC
 
 Packer juga tersedia sebagai biner Android (`aarch64-linux-android`) yang bisa
 dijalankan langsung dari Termux di HP.
