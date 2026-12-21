@@ -7,6 +7,7 @@ members = [
     "crates/android-entry",
     "crates/plugin-api",
     "crates/packer",
+    "crates/assets",
     "plugins/contoh-mod",
 ]
 
@@ -23,6 +24,7 @@ sarust-formats = { path = "crates/formats" }
 sarust-plugin-api = { path = "crates/plugin-api" }
 sarust-engine = { path = "crates/engine" }
 sarust-packer = { path = "crates/packer" }
+sarust-assets = { path = "crates/assets" }
 
 # CLI dan tooling
 clap = { version = "4.5", features = ["derive"] }
@@ -39,6 +41,7 @@ zerocopy = "0.8"
 zstd = "0.13"
 lz4_flex = "0.11"
 memmap2 = "0.9"
+texture2ddecoder = "0.1"
 rayon = "1.10"
 
 # Fisika (dipakai mulai M4; PRD menyebut "rapier" -> crate rapier3d)

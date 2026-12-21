@@ -79,3 +79,6 @@ mod tests {
         assert!(c.cache_budget_mb > 0);
     }
 }
+
+/// Menu game (komposisi independen, sumber tampilan hybrid).
+pub mod menu;

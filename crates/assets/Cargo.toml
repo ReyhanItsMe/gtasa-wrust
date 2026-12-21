@@ -1,0 +1,15 @@
+[package]
+name = "sarust-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pustaka aset sarust: database tekstur format mobile, dekode tekstur, akses aset by-name ke arsip sarust"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sarust-archive.workspace = true
+memmap2.workspace = true
+texture2ddecoder.workspace = true

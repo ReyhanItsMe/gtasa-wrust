@@ -12,3 +12,8 @@ path = "src/lib.rs"
 # M2: wgpu + winit (uji di PC lebih dulu), sarust-formats.
 # M4: rapier3d (fisika), kira (audio).
 [dependencies]
+sarust-assets.workspace = true
+
+[dev-dependencies]
+sarust-archive.workspace = true
+png = "0.17"

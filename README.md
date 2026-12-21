@@ -91,6 +91,27 @@ lalu tekan **Mulai compile**. Tersedia progress bar + status per berkas;
 hasilnya **`sarust.obb`** + `build-report.txt`, aturan seleksi varian GPU sama
 persis dengan CLI. Jika aplikasi crash, catatannya ditulis ke `sarust/logs/`.
 
+## Memanggil aset by-name
+
+Semua aset punya **nama (path) sendiri** di dalam `sarust.obb`, jadi cukup:
+
+```rust
+let pustaka = Pustaka::buka("sarust/data/sarust/sarust.obb")?;
+let data = pustaka.baca("data/handling.cfg")?;      // aset apa pun, by-name
+let db = pustaka.muat_database("texdb/gta3")?;      // database tekstur
+let t = db.muat_tekstur("nama_tekstur")?;           // -> piksel RGBA
+```
+
+- Nama tekstur dibaca **saat runtime** dari master `.txt` milik user (bukan
+  daftar hardcode) — mod apa pun otomatis kebaca.
+- Dekode: RGBA8888/4444/5551/565/LA8, DXT1/5, ETC1, PVRTC 2/4bpp (+RLE).
+- Menu engine memakai sumber tampilan **hybrid**: tekstur user dipakai bila
+  ada, fallback desain sendiri bila tidak. Pratinjau:
+  `cargo run -p sarust-engine --example menu_preview -- menu-preview.png`
+
+Lihat `crates/assets` (pustaka + format database tekstur) dan
+`crates/engine/src/menu.rs` (komposisi menu independen).
+
 ## Alternatif: packer dari Termux atau PC
 
 Packer juga tersedia sebagai biner Android (`aarch64-linux-android`) yang bisa
