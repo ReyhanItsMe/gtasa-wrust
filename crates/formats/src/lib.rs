@@ -4,7 +4,7 @@
 //!
 //! Status M0: kerangka modul dan tipe galat. Parser nyata menyusul di M2,
 //! ditulis dari dokumentasi format publik dan observasi kotak hitam
-//! (lihat `docs/clean-room.md`).
+//! (lihat `docs/independent-implementation.md`).
 
 pub mod col {
     //! COL — data tabrakan (model tabrakan, bounding box, material).

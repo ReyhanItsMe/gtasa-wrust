@@ -535,7 +535,7 @@ class MainActivity : Activity() {
             "Aplikasi ini tidak mendistribusikan kode maupun aset pihak ketiga. Untuk " +
             "menggunakan sarust kamu wajib memiliki salinan game yang sah. Data game dan " +
             "mod yang kamu miliki hanya diproses di perangkatmu sendiri.\n\n" +
-            "Engine sarust ditulis dari nol dalam Rust melalui proses clean-room: perilaku " +
+            "Engine sarust ditulis dari nol dalam Rust melalui proses implementasi independen: perilaku " +
             "game diamati sebagai kotak hitam, dicatat sebagai angka dan spesifikasi, lalu " +
             "diimplementasikan sendiri.\n\n" +
             "Kode berlisensi MIT (lihat berkas LICENSE di repositori). Logo Rust © Mozilla, " +

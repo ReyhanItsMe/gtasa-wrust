@@ -40,7 +40,7 @@ crash atau perilaku aneh.
 
 Plugin yang meng-hook offset binary pihak ketiga **tidak kompatibel** dengan
 sarust dan tidak akan didukung. Fungsinya ditulis ulang sebagai plugin sarust
-berdasarkan kebutuhan yang terlihat (lihat `docs/clean-room.md`).
+berdasarkan kebutuhan yang terlihat (lihat `docs/independent-implementation.md`).
 
 ## Event yang tersedia (hook)
 

@@ -84,16 +84,17 @@ Paket `.deb` memasang `sarust-packer` ke `/usr/bin` + dokumentasi di
 
 - [`docs/obb-format.md`](docs/obb-format.md) — spesifikasi format arsip OBB
 - [`docs/plugin-api.md`](docs/plugin-api.md) — kontrak plugin
-- [`docs/clean-room.md`](docs/clean-room.md) — aturan proses clean-room
+- [`docs/independent-implementation.md`](docs/independent-implementation.md) — aturan proses
+  implementasi independen
   (**wajib dibaca kontributor**)
 
 ## Kontribusi
 
-Kontribusi diterima dengan satu aturan keras: **proses clean-room**. Jangan
+Kontribusi diterima dengan satu aturan keras: **proses implementasi independen**. Jangan
 menyalin atau menerjemahkan kode dari hasil decompile binary pihak ketiga mana
-pun, termasuk proyek reverse engineering. Perilaku game diimplementasikan dari
-dokumentasi format publik dan observasi kotak hitam. Detail lengkap di
-[`docs/clean-room.md`](docs/clean-room.md).
+pun, termasuk proyek reverse engineering — maupun lewat asisten AI. Perilaku game
+diimplementasikan dari dokumentasi format publik dan observasi kotak hitam. Detail
+lengkap di [`docs/independent-implementation.md`](docs/independent-implementation.md).
 
 ## Lisensi
 
