@@ -24,7 +24,7 @@ STAGE="$DIST/$NAME"
 rm -rf "$STAGE" && mkdir -p "$STAGE/bin" "$STAGE/docs"
 cp "$BIN" "$STAGE/bin/"
 cp README.md LICENSE "$STAGE/"
-cp docs/obb-format.md docs/plugin-api.md docs/signing.md docs/clean-room.md "$STAGE/docs/"
+cp docs/obb-format.md docs/plugin-api.md docs/signing.md docs/independent-implementation.md "$STAGE/docs/"
 
 # --- tar.gz: layout standar (bin/, docs/, LICENSE, README) ---
 tar -C "$DIST" -czf "$DIST/$NAME.tar.gz" "$NAME"
