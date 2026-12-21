@@ -765,9 +765,44 @@ class MainActivity : Activity() {
     // Deteksi OBB, mod, save (folder aplikasi sendiri — tanpa izin khusus)
     // =====================================================================
 
-    /** Folder OBB milik aplikasi: Android/obb/id.sarust.app/. */
-    private fun obbDir(): File =
-        File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
+    private var obbDirTersimpan: File? = null
+
+    /**
+     * Semua kandidat folder OBB: hasil API getObbDirs() (Android/obb/<paket> —
+     * dijamin bisa ditulis aplikasi), lalu fallback folder app-specific
+     * (beberapa perangkat menolak Android/obb lewat path mentah).
+     */
+    private fun daftarDirObb(): List<File> {
+        val hasil = ArrayList<File>()
+        try {
+            getObbDirs()?.filterNotNullTo(hasil)
+        } catch (_: Exception) {
+        }
+        getExternalFilesDir(null)?.let { hasil.add(File(it, "obb")) }
+        hasil.add(File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName"))
+        // Unikkan berdasarkan path absolut.
+        return hasil.distinctBy { it.absolutePath }
+    }
+
+    /** Folder OBB yang dipakai untuk menulis hasil kompiler (hasil uji tulis). */
+    private fun obbDir(): File {
+        obbDirTersimpan?.let { return it }
+        val dipilih = daftarDirObb().firstOrNull { ujiTulis(it) }
+            ?: daftarDirObb().first()
+        obbDirTersimpan = dipilih
+        return dipilih
+    }
+
+    /** Pastikan folder bisa dibuat & ditulis (probe buat-hapus berkas). */
+    private fun ujiTulis(dir: File): Boolean = try {
+        dir.mkdirs()
+        val probe = File(dir, ".probe-sarust")
+        val ok = probe.createNewFile()
+        if (ok) probe.delete()
+        ok && dir.isDirectory
+    } catch (_: Exception) {
+        false
+    }
 
     /** Folder data milik aplikasi: Android/data/id.sarust.app/files/. */
     private fun dataDir(): File =
@@ -779,10 +814,12 @@ class MainActivity : Activity() {
      * Bila tidak ada yang persis, longgarkan ke *.id.sarust.app.obb.
      */
     private fun deteksiObb(): File? {
-        val daftar = obbDir().listFiles()?.filter { it.isFile && it.name.endsWith(".obb") } ?: return null
         val utama = Regex("""main\.\d+\.id\.sarust\.app\.obb""")
-        return daftar.filter { utama.matches(it.name) }.maxByOrNull { it.lastModified() }
-            ?: daftar.filter { it.name.endsWith(".id.sarust.app.obb") }.maxByOrNull { it.lastModified() }
+        val semua = daftarDirObb().flatMap { dir ->
+            dir.listFiles()?.filter { it.isFile && it.name.endsWith(".obb") } ?: emptyList()
+        }
+        return semua.filter { utama.matches(it.name) }.maxByOrNull { it.lastModified() }
+            ?: semua.filter { it.name.endsWith(".id.sarust.app.obb") }.maxByOrNull { it.lastModified() }
     }
 
     /** Path tujuan baku hasil kompiler: main.<versi>.id.sarust.app.obb. */
@@ -900,7 +937,8 @@ class MainActivity : Activity() {
         body.addView(spacer(4))
         body.addView(mkText(
             "Hasil selalu bernama main.<versi>.id.sarust.app.obb dan langsung\n" +
-                "disimpan ke Android/obb/id.sarust.app/ — tanpa pilih output.",
+                "disimpan ke folder OBB aplikasi (Android/obb/id.sarust.app/,\n" +
+                "fallback otomatis bila perangkat menolak) — tanpa pilih output.",
             11f, 0xFFB5B5B5.toInt()
         ))
         body.addView(spacer(10))
@@ -1040,14 +1078,19 @@ class MainActivity : Activity() {
             return
         }
         // Output selalu ke folder OBB aplikasi dengan nama standar — tanpa
-        // pilihan; folder dibuat otomatis bila belum ada.
-        obbDir().mkdirs()
+        // pilihan; folder dibuat otomatis, dengan fallback bila perangkat
+        // menolak Android/obb.
+        val dirObb = obbDir()
+        if (!ujiTulis(dirObb)) {
+            compileStatus.text = "Folder OBB tidak bisa ditulis: ${dirObb.absolutePath}"
+            return
+        }
         val tujuan = obbTargetPath()
         compiling = true
         compileBtn.isEnabled = false
         compileBar.progress = 0
         compileBar.isIndeterminate = true
-        compileStatus.text = "Menyiapkan…"
+        compileStatus.text = "Menyiapkan… (output: $tujuan)"
         handler.post(pollCompile)
         Thread {
             val rc = try {
