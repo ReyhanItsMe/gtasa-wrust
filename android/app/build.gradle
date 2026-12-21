@@ -30,6 +30,11 @@ android {
         }
     }
 
+    buildFeatures {
+        // BuildConfig dipakai untuk versi di menu Setelan & nama OBB baku.
+        buildConfig true
+    }
+
     signingConfigs {
         if (keystoreFile != null) {
             create("release") {

@@ -4,7 +4,7 @@
 //! (panggil `sarust_packer::build_folder` dengan laporan progres).
 //! M2+: `android-activity` untuk loop game penuh.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -118,16 +118,38 @@ pub extern "system" fn Java_id_sarust_app_MainActivity_nativeBuild(
     }
     setel_progres(0, 0, "memindai", "");
 
+    // dst bisa berupa FOLDER (hasil: <dst>/sarust.obb) atau path file .obb
+    // penuh (mis. .../main.<versi>.id.sarust.app.obb) — nama arsip mengikuti
+    // nama file tujuan pada kasus kedua.
+    let tujuan = Path::new(&dst);
+    let (folder, nama_obb): (PathBuf, Option<String>) =
+        if tujuan.extension().map(|e| e == "obb").unwrap_or(false) {
+            let folder = tujuan.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let nama = tujuan.file_name().map(|n| n.to_string_lossy().into_owned());
+            (folder, nama)
+        } else {
+            (tujuan.to_path_buf(), None)
+        };
+
     // Panic native tidak boleh membawa proses mati diam-diam: tangkap, tulis
     // ke sarust/logs/, lalu laporkan ke UI.
     let hasil = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sarust_packer::build_folder(Path::new(&src), Some(Path::new(&dst)), &mut |p| {
+        sarust_packer::build_folder(Path::new(&src), Some(&folder), &mut |p| {
             setel_progres(p.done, p.total, &p.fase, &p.pesan);
         })
     }));
 
     let (kode, ringkas) = match hasil {
-        Ok(Ok(h)) => {
+        Ok(Ok(mut h)) => {
+            if let Some(nama) = &nama_obb {
+                let baru = folder.join(nama);
+                match std::fs::rename(&h.arsip, &baru) {
+                    Ok(()) => h.arsip = baru,
+                    Err(e) => {
+                        tulis_log_panic(&format!("gagal rename hasil ke {}: {e}", baru.display()))
+                    }
+                }
+            }
             let ringkas = format!(
                 "{}\n{} dikemas, {} dibuang, {} perlu konversi. Arsip: {}",
                 h.laporan
@@ -183,6 +205,86 @@ pub extern "system" fn Java_id_sarust_app_MainActivity_nativeBuildSummary<'a>(
     env.new_string(s)
         .expect("gagal membuat string JNI")
         .into()
+}
+
+
+/// `Java_id_sarust_app_MainActivity_nativeAsetCari` — cari nama aset di dalam
+/// arsip (mis. `main.<versi>.id.sarust.app.obb`) yang mengandung `pola`
+/// (tanpa membedakan huruf besar/kecil). Hasil: daftar nama dipisah baris,
+/// kosong bila tidak ada/gagal.
+#[no_mangle]
+pub extern "system" fn Java_id_sarust_app_MainActivity_nativeAsetCari<'a>(
+    mut env: JNIEnv<'a>,
+    _this: JClass,
+    obb: JString<'a>,
+    pola: JString<'a>,
+) -> JString<'a> {
+    let obb: String = match env.get_string(&obb) {
+        Ok(s) => s.into(),
+        Err(_) => return env.new_string("").unwrap(),
+    };
+    let pola: String = match env.get_string(&pola) {
+        Ok(s) => s.into(),
+        Err(_) => return env.new_string("").unwrap(),
+    };
+    let hasil = cari_aset(&obb, &pola).unwrap_or_default();
+    env.new_string(hasil).unwrap()
+}
+
+/// `Java_id_sarust_app_MainActivity_nativeAsetEkstrak` — keluarkan satu aset
+/// (berdasarkan nama/path) dari arsip ke berkas tujuan. 0 = berhasil,
+/// 1 = gagal, 3 = argumen tidak sah.
+#[no_mangle]
+pub extern "system" fn Java_id_sarust_app_MainActivity_nativeAsetEkstrak(
+    mut env: JNIEnv,
+    _this: JClass,
+    obb: JString,
+    nama: JString,
+    keluar: JString,
+) -> jint {
+    let obb: String = match env.get_string(&obb) {
+        Ok(s) => s.into(),
+        Err(_) => return 3,
+    };
+    let nama: String = match env.get_string(&nama) {
+        Ok(s) => s.into(),
+        Err(_) => return 3,
+    };
+    let keluar: String = match env.get_string(&keluar) {
+        Ok(s) => s.into(),
+        Err(_) => return 3,
+    };
+    if obb.trim().is_empty() || nama.trim().is_empty() || keluar.trim().is_empty() {
+        return 3;
+    }
+    match ekstrak_aset(&obb, &nama, &keluar) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// Logika daftar aset (diuji terpisah dari JNI).
+fn cari_aset(obb: &str, pola: &str) -> Result<String, String> {
+    let f = std::fs::File::open(obb).map_err(|e| e.to_string())?;
+    let mmap = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| e.to_string())?;
+    let arsip = sarust_archive::Archive::open(&mmap).map_err(|e| e.to_string())?;
+    let p = pola.to_lowercase();
+    Ok(arsip
+        .names()
+        .iter()
+        .filter(|n| n.to_lowercase().contains(&p))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Logika ekstrak aset (diuji terpisah dari JNI).
+fn ekstrak_aset(obb: &str, nama: &str, keluar: &str) -> Result<(), String> {
+    let f = std::fs::File::open(obb).map_err(|e| e.to_string())?;
+    let mmap = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| e.to_string())?;
+    let arsip = sarust_archive::Archive::open(&mmap).map_err(|e| e.to_string())?;
+    let data = arsip.read_path(&mmap, nama).map_err(|e| e.to_string())?;
+    std::fs::write(keluar, data.as_ref()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

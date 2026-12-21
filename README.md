@@ -72,31 +72,48 @@ scripts/install.sh
 | Artefak | Platform | Isi |
 | --- | --- | --- |
 | `sarust-release-apk` / `sarust-debug-apk` | Android 8+ | APK arm64-v8a + x86_64 (emulator) |
-| `sarust-packer-x86_64-pc-windows-msvc` | Windows | `.zip` (exe) + `.tar.gz` |
-| `sarust-packer-x86_64-unknown-linux-gnu` | Linux x86_64 | `.tar.gz` (bin/docs) + `.deb` (amd64) |
-| `sarust-packer-aarch64-unknown-linux-gnu` | Linux ARM64 | `.tar.gz` + `.deb` (arm64) |
-| `sarust-packer-aarch64-apple-darwin` | macOS Apple Silicon | `.tar.gz` |
-| `sarust-packer-x86_64-apple-darwin` | macOS Intel | `.tar.gz` |
-| `sarust-packer-aarch64-linux-android` | Android (Termux) | `.tar.gz` (biner Bionic) |
 
-Paket `.deb` memasang `sarust-packer` ke `/usr/bin` + dokumentasi di
-`/usr/share/doc/sarust-packer`; tarball memakai layout `bin/` + `docs/`.
+Kompiler tidak lagi dirilis sebagai biner terpisah — fungsinya sudah ada di
+dalam APK.
 
-## Kompiler di dalam aplikasi
+## Menu & kompiler di dalam aplikasi
 
-APK sarust sudah membawa kompiler asetnya sendiri — **tanpa PC, tanpa Termux**.
-Di menu utama: tekan **Pilih** pada baris *Asal* (folder **data modpack** — isi
-`Android/data/<paket>/files`) dan *Output* (default: `sarust/data/sarust/`),
-lalu tekan **Mulai compile**. Tersedia progress bar + status per berkas;
-hasilnya **`sarust.obb`** + `build-report.txt`, aturan seleksi varian GPU sama
-persis dengan CLI. Jika aplikasi crash, catatannya ditulis ke `sarust/logs/`.
+Menu utama APK sarust: **START GAME** (loading data → halaman gameplay),
+**LOAD GAME** (deteksi data save), **MOD** (menyusul), dan **SETELAN**
+(info, muat aset/font dari OBB, kompiler, izin).
+
+Kompiler aset ada di **Setelan → Kompiler data modpack** — pilih folder asal
+(**data modpack**, mis. salinan `Android/data/<paket>/files`), lalu tekan
+**Mulai compile** (ada progress + status per berkas). Hasilnya otomatis:
+
+- nama: **`main.<versi>.id.sarust.app.obb`** (penamaan OBB standar Android,
+  `<versi>` = versionCode aplikasi)
+- lokasi: **`Android/obb/id.sarust.app/`**
+- bonus: `build-report.txt`
+
+Bila OBB belum ada, menu menampilkan **"OBB TIDAK TERDETEKSI"**. Jika aplikasi
+crash, catatannya ditulis ke `sarust/logs/` (crash-*.txt / panic-*.txt).
+
+**Struktur di perangkat:**
+
+```
+/storage/emulated/0/Android/obb/id.sarust.app/
+└── main.<versi>.id.sarust.app.obb        hasil kompiler (arsip sarust)
+/storage/emulated/0/Android/data/id.sarust.app/files/
+├── mods/     mod biasa (.so, .cfg, .dff, .txd, .dll, .zip, ...) — di-scan otomatis
+└── saves/    data save — dideteksi halaman LOAD GAME
+/storage/emulated/0/sarust/
+└── logs/     crash-*.txt dan panic-*.txt (otomatis bila ada crash)
+```
+
+Loader + engine sudah termuat dari APK — folder data cukup berisi mod.
 
 ## Memanggil aset by-name
 
-Semua aset punya **nama (path) sendiri** di dalam `sarust.obb`, jadi cukup:
+Semua aset punya **nama (path) sendiri** di dalam arsip OBB, jadi cukup:
 
 ```rust
-let pustaka = Pustaka::buka("sarust/data/sarust/sarust.obb")?;
+let pustaka = Pustaka::buka("Android/obb/id.sarust.app/main.1.id.sarust.app.obb")?;
 let data = pustaka.baca("data/handling.cfg")?;      // aset apa pun, by-name
 let db = pustaka.muat_database("texdb/gta3")?;      // database tekstur
 let t = db.muat_tekstur("nama_tekstur")?;           // -> piksel RGBA
@@ -112,55 +129,21 @@ let t = db.muat_tekstur("nama_tekstur")?;           // -> piksel RGBA
 Lihat `crates/assets` (pustaka + format database tekstur) dan
 `crates/engine/src/menu.rs` (komposisi menu independen).
 
-## Alternatif: packer dari Termux atau PC
+## CLI sarust-packer (opsional, dari sumber)
 
-Packer juga tersedia sebagai biner Android (`aarch64-linux-android`) yang bisa
-dijalankan langsung dari Termux di HP.
-
-```bash
-# 1. Siapkan Termux + izin storage
-pkg install tar unzip
-termux-setup-storage
-
-# 2. Ambil artefak sarust-packer-aarch64-linux-android dari halaman Actions
-#    (unduh lewat browser HP), lalu ekstrak ke HOME — jangan di /sdcard
-#    (partisi noexec, biner tidak bisa dieksekusi):
-cd ~ && mkdir -p bin
-tar -xzf ~/storage/download/sarust-packer-*-aarch64-linux-android.tar.gz
-cp sarust-packer-*-aarch64-linux-android/bin/sarust-packer ~/bin/
-chmod +x ~/bin/sarust-packer
-
-# 3. Siapkan folder asal (isi OBB + modpack) di folder yang bisa dibaca.
-#    Android/data tidak bisa diakses langsung di Android 11+ (PRD 7.1) —
-#    salin/ekstrak isinya lebih dulu. OBB = arsip zip:
-mkdir -p ~/kerja && cd ~/kerja
-unzip -q ~/storage/shared/Android/obb/<paket>/main.*.obb  -d <folder-asal>
-unzip -q ~/storage/shared/Android/obb/<paket>/patch.*.obb -d <folder-asal>
-# lalu timpa dengan isi modpack milikmu bila ada
-
-# 4. Build arsip langsung ke folder perangkat:
-~/bin/sarust-packer build <folder-asal> \
-    --out ~/storage/shared/sarust/data/sarust
-```
-
-Biner CI di-link terhadap Bionic Android (API 24+) sehingga langsung jalan di
-Termux. Alternatif tanpa unduh artefak — compile dari sumber di HP:
-
-```bash
-pkg install git rust clang make
-git clone https://github.com/reyhanitsme/gtasa-wrust && cd gtasa-wrust
-cargo build --release -p sarust-packer
-# hasil: target/release/sarust-packer
-```
+Untuk keperluan pengembangan di PC, CLI `sarust-packer` masih ada di repo
+(`cargo run -p sarust-packer -- build <folder-asal>`), tetapi tidak lagi
+dirilis lewat CI — kompile di perangkat lewat aplikasi.
 
 ## Penyimpanan di perangkat
 
 ```
-/storage/emulated/0/sarust/
-├── data/     <nama>/sarust.obb + build-report.txt — hasil kompiler (data modpack)
-├── logs/     crash-*.txt dan panic-*.txt (diisi otomatis bila ada crash)
-└── plugins/  plugin *.so
+Android/obb/id.sarust.app/main.<versi>.id.sarust.app.obb   hasil kompiler
+Android/data/id.sarust.app/files/{mods, saves}             mod & data save
+/sarust/logs/                                              crash & panic log
 ```
+
+Lihat "Menu & kompiler di dalam aplikasi" di atas untuk detail.
 
 ## Dokumentasi
 

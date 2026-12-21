@@ -394,6 +394,8 @@ name = "sarust-android-entry"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "memmap2",
+ "sarust-archive",
  "sarust-packer",
 ]
 

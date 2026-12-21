@@ -6,8 +6,8 @@ packer dan loader engine).
 Arsip biner buatan packer yang dibaca engine. Semua angka **little-endian**,
 bagian diratakan ke 4 byte. Arsip hanya dibuat di perangkat pengguna dari data
 miliknya sendiri — **jangan pernah membagikan** berkas OBB. Nama berkas standar
-hasil kompiler: **`sarust.obb`** (di folder `sarust/data/<nama>/` pada
-perangkat). Penulisan dan pemeriksaan integritas beroperasi **streaming**
+hasil kompiler: **`main.<versi>.id.sarust.app.obb`** (di folder
+`Android/obb/id.sarust.app/` pada perangkat). Penulisan dan pemeriksaan integritas beroperasi **streaming**
 (buffer tetap ~256 KiB) supaya aman untuk aset ber-GB di HP.
 
 Spesifikasi ini adalah sumber kebenaran. Versi 1 (entri 32 byte, tanpa

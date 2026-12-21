@@ -26,6 +26,9 @@ import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Alur masuk sarust (landscape, layar penuh sejak awal):
@@ -36,10 +39,12 @@ import java.io.File
  *   4. Menu Izin          — gerbang izin: belum diberikan -> menu izin;
  *                           sudah diberikan -> "silakan relog" -> menu utama
  *   5. Loading            — modpack, OBB, data mod, engine (folder otomatis dibuat)
- *   6. Menu               — "Masuk menu berhasil"
+ *   6. Menu utama         — "Masuk menu berhasil" + START GAME / LOAD GAME /
+ *                           MOD (menyusul) / SETELAN
  *
- * Folder tujuan (/sarust/{obb,data,plugins}) dibuat otomatis begitu izin
- * diberikan — kosong tidak apa-apa, yang penting struktur sesuai spesifikasi.
+ * OBB disimpan di Android/obb/id.sarust.app/main.<versi>.id.sarust.app.obb;
+ * mod di Android/data/id.sarust.app/files/mods/; save di files/saves/;
+ * log crash di /sarust/logs/. Loader sudah termuat dari APK.
  */
 class MainActivity : Activity() {
 
@@ -49,7 +54,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private val handler = Handler(Looper.getMainLooper())
 
-    // Kompiler aset (menu utama).
+    // Kompiler aset (halaman Setelan).
     private var srcPath: String = ""
     private var dstPath: String = ""
     private var compiling = false
@@ -371,32 +376,380 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        body.addView(ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
-        })
         body.addView(spacer(8))
-        body.addView(mkText("Masuk menu berhasil", 24f, 0xFF8CE99A.toInt(), bold = true))
-        body.addView(spacer(4))
+        body.addView(mkText("SARUST", 34f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(mkText("Masuk menu berhasil", 11f, 0xFF8CE99A.toInt()))
+        body.addView(spacer(14))
+
+        // Status OBB — nama standar main.<versi>.id.sarust.app.obb
+        val obb = deteksiObb()
+        if (obb != null) {
+            body.addView(mkText(
+                "OBB terdeteksi : ${obb.name}  (${fmtSize(obb.length())})",
+                13f, 0xFF8CE99A.toInt(), bold = true
+            ))
+        } else {
+            body.addView(mkText(
+                "OBB TIDAK TERDETEKSI — jalankan kompiler dulu (menu Setelan).",
+                13f, 0xFFFF6B6B.toInt(), bold = true
+            ))
+        }
+        val modCount = scanMods().size
         body.addView(mkText(
-            "Menu penuh dan start game menyusul di milestone berikutnya.",
+            "Mod terdeteksi : $modCount berkas di data .../files/mods/",
             11f, 0xFFB5B5B5.toInt()
         ))
+        body.addView(spacer(18))
+
+        body.addView(btnMenu("START GAME") { showPageGame() })
         body.addView(spacer(10))
+        body.addView(btnMenu("LOAD GAME") { showPageLoad() })
+        body.addView(spacer(10))
+        body.addView(btnMenu("MOD — menyusul") {
+            toast("Menu mod sedang disiapkan — menyusul di iterasi berikutnya.")
+        })
+        body.addView(spacer(10))
+        body.addView(btnMenu("SETELAN") { showPageSetelan() })
+        body.addView(spacer(18))
+        body.addView(mkText(
+            "loader & engine otomatis termuat dari APK — data cukup berisi mod",
+            9f, 0xFF777777.toInt()
+        ))
+
+        scroll.addView(body)
+        root.addView(scroll)
+        setContentView(root)
+        cobaFontObb(root)
+    }
+
+    // =====================================================================
+    // Halaman: START GAME (loading -> placeholder gameplay)
+    // =====================================================================
+
+    private fun showPageGame() {
+        val root = baseLayout()
+        root.gravity = Gravity.CENTER
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        val spinner = ProgressBar(this)
+        body.addView(spinner)
+        body.addView(spacer(12))
+        val teks = mkText("Memuat data…", 16f, 0xFFFFFFFF.toInt(), bold = true)
+        body.addView(teks)
+        body.addView(spacer(6))
+        body.addView(mkText("Mohon tunggu, data sedang disiapkan.", 11f, 0xFFB5B5B5.toInt()))
+        root.addView(body)
+        setContentView(root)
+
+        val obb = deteksiObb()
+        if (obb == null) {
+            spinner.visibility = View.GONE
+            teks.text = "OBB tidak terdeteksi"
+            teks.setTextColor(0xFFFF6B6B.toInt())
+            body.addView(spacer(10))
+            body.addView(mkText(
+                "Tidak ada berkas main.<versi>.id.sarust.app.obb di\n${obbDir().absolutePath}",
+                11f, 0xFFB5B5B5.toInt()
+            ))
+            body.addView(spacer(14))
+            body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+            return
+        }
+
+        val tahap = listOf(
+            "Memindai OBB…",
+            "Memuat data modpack…",
+            "Menyiapkan gameplay…",
+        )
+        handler.post(object : Runnable {
+            var i = 0
+            override fun run() {
+                if (i < tahap.size) {
+                    teks.text = tahap[i]
+                    i++
+                    handler.postDelayed(this, 550)
+                } else {
+                    showHalamanGame()
+                }
+            }
+        })
+    }
+
+    /** Placeholder gameplay — diganti engine sungguhan di iterasi berikut. */
+    private fun showHalamanGame() {
+        val root = baseLayout()
+        root.gravity = Gravity.CENTER
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        body.addView(mkText("GAME DIJALANKAN DI SINI", 28f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(spacer(8))
+        body.addView(mkText(
+            "Nantinya area ini digambar engine (dunia + HUD).\nSekadar penanda halaman gameplay.",
+            12f, 0xFFB5B5B5.toInt()
+        ))
+        body.addView(spacer(18))
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        root.addView(body)
+        setContentView(root)
+    }
+
+    // =====================================================================
+    // Halaman: LOAD GAME (deteksi data save)
+    // =====================================================================
+
+    private fun showPageLoad() {
+        val root = baseLayout()
+        root.gravity = Gravity.CENTER_HORIZONTAL
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        body.addView(spacer(8))
+        body.addView(mkText("LOAD GAME", 24f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(spacer(12))
+
+        val saves = scanSaves()
+        if (saves.isEmpty()) {
+            body.addView(mkText("Belum ada data save terdeteksi.", 13f, 0xFFFFB86B.toInt(), bold = true))
+            body.addView(spacer(6))
+            body.addView(mkText(
+                "Letak save: ${File(dataDir(), "saves").absolutePath}\nSimpan file save di situ agar terdeteksi.",
+                10f, 0xFFB5B5B5.toInt()
+            ))
+        } else {
+            body.addView(mkText("${saves.size} save terdeteksi:", 12f, 0xFF8CE99A.toInt()))
+            body.addView(spacer(6))
+            val tanggal = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US)
+            for (f in saves) {
+                body.addView(mkText(
+                    "• ${f.name}  —  ${fmtSize(f.length())}  —  ${tanggal.format(Date(f.lastModified()))}",
+                    11f, 0xFFE0E0E0.toInt()
+                ))
+                body.addView(spacer(2))
+            }
+        }
+        body.addView(spacer(16))
+        body.addView(btnMenu("MUAT ULANG") { showPageLoad() })
+        body.addView(spacer(8))
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        scroll.addView(body)
+        root.addView(scroll)
+        setContentView(root)
+    }
+
+    // =====================================================================
+    // Halaman: SETELAN (info, aset/font dari OBB, kompiler, izin)
+    // =====================================================================
+
+    private fun showPageSetelan() {
+        val root = baseLayout()
+        root.gravity = Gravity.CENTER_HORIZONTAL
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        body.addView(spacer(8))
+        body.addView(mkText("SETELAN", 24f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(spacer(10))
+
+        val obb = deteksiObb()
+        val info = StringBuilder()
+        info.append("Versi app        : ${BuildConfig.VERSION_NAME} (kode ${BuildConfig.VERSION_CODE})\n")
+        info.append("Engine native    : ").append(describeNativeVersion()).append('\n')
+        info.append("Izin akses file  : ").append(if (hasFilePermission()) "OK" else "BELUM").append('\n')
+        info.append("OBB              : ")
+            .append(obb?.let { "${it.name} (${fmtSize(it.length())})" } ?: "TIDAK TERDETEKSI").append('\n')
+        info.append("Mod terdeteksi   : ").append(scanMods().size).append(" berkas\n")
+        info.append("Save terdeteksi  : ").append(scanSaves().size).append(" berkas\n")
+        info.append('\n')
+        info.append("Folder OBB  : ").append(obbDir().absolutePath).append('\n')
+        info.append("Folder data : ").append(dataDir().absolutePath).append('\n')
+        info.append("Folder log  : ").append(File(sarustDir(), "logs").absolutePath)
+        body.addView(mkText(info.toString(), 11f, 0xFFE0E0E0.toInt()))
+        body.addView(spacer(12))
 
         statusText = TextView(this).apply {
             textSize = 11f
-            setTextColor(0xFFE0E0E0.toInt())
+            setTextColor(0xFFB5B5B5.toInt())
             gravity = Gravity.START
             layoutParams = LinearLayout.LayoutParams(dp(640), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         body.addView(statusText)
-        body.addView(spacer(12))
+        body.addView(spacer(10))
 
-        // ---- Kompiler aset ----
-        body.addView(mkText("Kompiler aset", 15f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(btnMenu("MUAT ASET & FONT DARI OBB") { muatAsetDariObb() })
+        body.addView(spacer(8))
+        body.addView(btnMenu("KOMPILER DATA MODPACK") { showPageKompiler() })
+        body.addView(spacer(8))
+
+        val izin = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        izin.addView(Button(this).apply {
+            text = "Minta izin akses file"
+            setOnClickListener { requestFilePermission() }
+        })
+        izin.addView(spacer(10))
+        izin.addView(Button(this).apply {
+            text = "Buka pengaturan izin"
+            setOnClickListener { openPermissionSettings() }
+        })
+        body.addView(izin)
+        body.addView(spacer(8))
+        body.addView(btnMenu("PERIKSA ULANG") { refreshStatus() })
+        body.addView(spacer(8))
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        body.addView(spacer(10))
+
+        scroll.addView(body)
+        root.addView(scroll)
+        setContentView(root)
+        refreshStatus()
+        cobaFontObb(root)
+    }
+
+    /** Tombol menu berukuran seragam. */
+    private fun btnMenu(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        textSize = 14f
+        layoutParams = LinearLayout.LayoutParams(dp(360), LinearLayout.LayoutParams.WRAP_CONTENT)
+        setOnClickListener { onClick() }
+    }
+
+    private fun toast(pesan: String) {
+        android.widget.Toast.makeText(this, pesan, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    // =====================================================================
+    // Deteksi OBB, mod, save (folder aplikasi sendiri — tanpa izin khusus)
+    // =====================================================================
+
+    /** Folder OBB milik aplikasi: Android/obb/id.sarust.app/. */
+    private fun obbDir(): File =
+        externalObbDirs?.firstOrNull()
+            ?: File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
+
+    /** Folder data milik aplikasi: Android/data/id.sarust.app/files/. */
+    private fun dataDir(): File =
+        getExternalFilesDir(null)
+            ?: File(Environment.getExternalStorageDirectory(), "Android/data/$packageName/files")
+
+    /**
+     * Cari OBB dengan penamaan standar: main.<versi>.id.sarust.app.obb.
+     * Bila tidak ada yang persis, longgarkan ke *.id.sarust.app.obb.
+     */
+    private fun deteksiObb(): File? {
+        val daftar = obbDir().listFiles()?.filter { it.isFile && it.name.endsWith(".obb") } ?: return null
+        val utama = Regex("""main\.\d+\.id\.sarust\.app\.obb""")
+        return daftar.filter { utama.matches(it.name) }.maxByOrNull { it.lastModified() }
+            ?: daftar.filter { it.name.endsWith(".id.sarust.app.obb") }.maxByOrNull { it.lastModified() }
+    }
+
+    /** Path tujuan baku hasil kompiler: main.<versi>.id.sarust.app.obb. */
+    private fun obbTargetPath(): String =
+        File(obbDir(), "main.${BuildConfig.VERSION_CODE}.id.sarust.app.obb").absolutePath
+
+    /** Scan mod biasa (.so, .dll, .cfg, .dff, dst.) di files/mods/. */
+    private fun scanMods(): List<File> {
+        val dir = File(dataDir(), "mods")
+        if (!dir.isDirectory) return emptyList()
+        return dir.walkTopDown().maxDepth(5).filter { it.isFile }.toList()
+    }
+
+    /** Scan data save di files/saves/. */
+    private fun scanSaves(): List<File> {
+        val dir = File(dataDir(), "saves")
+        if (!dir.isDirectory) return emptyList()
+        return dir.walkTopDown().maxDepth(3).filter { it.isFile }.toList()
+            .sortedByDescending { it.lastModified() }
+    }
+
+    private fun fmtSize(bytes: Long): String = when {
+        bytes >= 1024 * 1024 -> "%.1f MB".format(Locale.US, bytes / 1048576.0)
+        bytes >= 1024 -> "%.1f KB".format(Locale.US, bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    /** Ambil font (.ttf/.otf) dari OBB bila ada, pasang ke seluruh tampilan. */
+    private fun muatAsetDariObb() {
+        val obb = deteksiObb()
+        if (obb == null) {
+            statusText.text = "OBB tidak terdeteksi — tidak ada aset yang bisa diambil."
+            return
+        }
+        val fontDanJumlah = try {
+            System.loadLibrary("sarust")
+            val f = (nativeAsetCari(obb.absolutePath, ".ttf") + "\n" +
+                    nativeAsetCari(obb.absolutePath, ".otf"))
+                .lines().filter { it.isNotBlank() }
+            val t = nativeAsetCari(obb.absolutePath, "texdb/").lines().filter { it.isNotBlank() }.size
+            Pair(f, t)
+        } catch (t: Throwable) {
+            statusText.text = "Native belum termuat: $t"
+            return
+        }
+        val font = fontDanJumlah.first
+        val jumlah = fontDanJumlah.second
+        if (font.isNotEmpty()) {
+            val out = File(cacheDir, "ui-font.ttf")
+            val rc = nativeAsetEkstrak(obb.absolutePath, font[0], out.absolutePath)
+            if (rc == 0) {
+                val tf = Typeface.createFromFile(out)
+                terapkanFont(window.decorView, tf)
+                statusText.text =
+                    "Font '${font[0]}' dari OBB terpasang. Basis tekstur di OBB: $jumlah."
+                return
+            }
+        }
+        statusText.text = "Font TTF tidak ada di OBB (font game berbasis tekstur — wajar)." +
+                "\nBasis tekstur terdeteksi di OBB: $jumlah. Ekstrak aset lain menyusul."
+    }
+
+    /** Terapkan typeface ke seluruh TextView turunan. */
+    private fun terapkanFont(view: View, tf: Typeface) {
+        if (view is TextView) view.typeface = tf
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) terapkanFont(view.getChildAt(i), tf)
+        }
+    }
+
+    /** Coba pasang font hasil ekstrak sebelumnya (bila ada). */
+    private fun cobaFontObb(root: View) {
+        val f = File(cacheDir, "ui-font.ttf")
+        if (f.isFile) {
+            try {
+                terapkanFont(root, Typeface.createFromFile(f))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // =====================================================================
+    // Halaman: Kompiler data modpack -> main.<versi>.id.sarust.app.obb
+    // =====================================================================
+
+    private fun showPageKompiler() {
+        muatPilihan()
+        val root = baseLayout()
+        root.gravity = Gravity.CENTER_HORIZONTAL
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        body.addView(spacer(8))
+        body.addView(mkText("Kompiler data modpack", 20f, 0xFFFFFFFF.toInt(), bold = true))
         body.addView(mkText(
-            "Pilih folder asal (isi data modpack) dan folder output, lalu tekan compile.",
+            "Pilih folder asal (isi data modpack). Hasil otomatis bernama\n" +
+                "main.<versi>.id.sarust.app.obb dan disimpan di folder OBB aplikasi.",
             11f, 0xFFB5B5B5.toInt()
         ))
         body.addView(spacer(8))
@@ -429,26 +782,8 @@ class MainActivity : Activity() {
         }
         body.addView(compileStatus)
         body.addView(spacer(10))
-
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        buttons.addView(Button(this).apply {
-            text = "Minta izin akses file"
-            setOnClickListener { requestFilePermission() }
-        })
-        buttons.addView(spacer(12))
-        buttons.addView(Button(this).apply {
-            text = "Buka pengaturan izin"
-            setOnClickListener { openPermissionSettings() }
-        })
-        buttons.addView(spacer(12))
-        buttons.addView(Button(this).apply {
-            text = "Periksa ulang"
-            setOnClickListener { refreshStatus() }
-        })
-        body.addView(buttons)
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        body.addView(spacer(10))
 
         scroll.addView(body)
         root.addView(scroll)
@@ -516,7 +851,7 @@ class MainActivity : Activity() {
                 srcPath = path
                 srcLabel.text = path
                 if (dstPath.isEmpty()) {
-                    dstPath = File(sarustDir(), "data/sarust").absolutePath
+                    dstPath = obbTargetPath()
                     dstLabel.text = dstPath
                 }
                 simpanPilihan()
@@ -642,30 +977,33 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Buat struktur folder tujuan sesuai spesifikasi:
-     * /storage/emulated/0/sarust/{data, logs, plugins} — kosong tidak apa-apa.
+     * Struktur folder:
+     *   Android/data/id.sarust.app/files/{mods, saves} — mod & data save
+     *   Android/obb/id.sarust.app/                     — hasil kompiler (OBB)
+     *   /sarust/logs/                                  — log crash & panic
+     * Dibuat otomatis; kosong tidak apa-apa.
      */
     private fun ensureFolders(): Boolean {
-        if (!hasFilePermission()) return false
         return try {
-            val base = sarustDir()
-            val dirs = listOf(File(base, "data"), File(base, "logs"), File(base, "plugins"))
-            dirs.forEach { it.mkdirs() }
-            dirs.all { it.isDirectory }
+            listOf(
+                File(dataDir(), "mods"),
+                File(dataDir(), "saves"),
+                File(sarustDir(), "logs"),
+            ).forEach { it.mkdirs() }
+            true
         } catch (e: Exception) {
             false
         }
     }
 
     private fun folderStatus(): String {
-        val base = sarustDir()
-        val data = File(base, "data").isDirectory
-        val logs = File(base, "logs").isDirectory
-        val plugins = File(base, "plugins").isDirectory
-        return if (data && logs && plugins) {
-            "Folder siap: ${base.absolutePath}\n - data/   - logs/   - plugins/"
+        val mods = File(dataDir(), "mods").isDirectory
+        val saves = File(dataDir(), "saves").isDirectory
+        val logs = File(sarustDir(), "logs").isDirectory
+        return if (mods && saves && logs) {
+            "Folder siap:\n - ${dataDir().absolutePath}/{mods, saves}\n - ${File(sarustDir(), "logs").absolutePath}"
         } else {
-            "Folder belum lengkap (butuh izin akses file)"
+            "Folder belum lengkap (tekan Periksa ulang setelah izin diberikan)"
         }
     }
 
@@ -707,23 +1045,9 @@ class MainActivity : Activity() {
     private fun sarustDir(): File = File(Environment.getExternalStorageDirectory(), "sarust")
 
     private fun describeObb(): String {
-        if (!hasFilePermission()) {
-            return "Data modpack: tidak bisa diperiksa (izin belum diberikan)"
-        }
-        val dataDir = File(sarustDir(), "data")
-        if (!dataDir.isDirectory) {
-            return "Data modpack: folder ${dataDir.absolutePath} belum ada."
-        }
-        val hasil = dataDir.walkTopDown()
-            .maxDepth(2)
-            .filter { it.isFile && it.name.equals("sarust.obb", ignoreCase = true) }
-            .toList()
-        if (hasil.isEmpty()) {
-            return "Data modpack: belum ada sarust.obb — jalankan kompiler di bawah."
-        }
-        return hasil.joinToString("\n", prefix = "Data modpack ditemukan:\n") {
-            " - ${it.parentFile?.name}/${it.name} (${it.length() / (1024 * 1024)} MB)"
-        }
+        val obb = deteksiObb()
+            ?: return "OBB: TIDAK TERDETEKSI (harap di ${obbDir().absolutePath})"
+        return "OBB terdeteksi: ${obb.name} (${fmtSize(obb.length())})"
     }
 
     private fun describeNativeVersion(): String {

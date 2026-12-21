@@ -1,6 +1,6 @@
-# Job mengikuti PRD bagian 14 — job Android (cargo-ndk + Gradle)
-# dan job packer untuk Windows dan Linux, cache Swatinem/rust-cache,
-# hasil sebagai artifact. Tidak ada aset pihak ketiga yang pernah masuk CI.
+# Job Android (cargo-ndk + Gradle) + uji workspace. Packer CLI tidak lagi
+# dirilis lewat CI — fungsi kompile sudah berada di dalam APK.
+# Tidak ada aset pihak ketiga yang pernah masuk CI.
 name: CI
 
 on:
@@ -31,71 +31,6 @@ jobs:
 
       - name: Jalankan tes
         run: cargo test --workspace
-
-  # Packer multi-platform: exe (Windows), tar.gz + .deb (Linux x86_64/arm64),
-  # tar.gz (macOS arm64 + x86_64). Layout folder tiap paket disesuaikan
-  # per platform — lihat scripts/package.sh.
-  packer:
-    name: Packer (${{ matrix.triple }})
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, triple: x86_64-pc-windows-msvc }
-          - { os: ubuntu-latest,  triple: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-latest,  triple: aarch64-unknown-linux-gnu, cross: true }
-          - { os: ubuntu-latest,  triple: aarch64-linux-android, ndk: true }
-          - { os: macos-latest,   triple: aarch64-apple-darwin }
-          - { os: macos-latest,   triple: x86_64-apple-darwin }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.triple }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.triple }}
-
-      - name: Pasang linker silang (aarch64-linux)
-        if: matrix.cross
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-
-      - name: Pasang NDK (Android/Termux)
-        if: matrix.ndk
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
-          ndk-version: r26c
-
-      - name: Pasang cargo-ndk (Android/Termux)
-        if: matrix.ndk
-        run: cargo install cargo-ndk
-
-      - name: Build packer (release)
-        if: ${{ !matrix.ndk }}
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release -p sarust-packer --target ${{ matrix.triple }}
-
-      - name: Build packer Android/Termux (release)
-        if: matrix.ndk
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: cargo ndk --target arm64-v8a build --release -p sarust-packer
-
-      - name: Kemas (tar.gz / zip / deb)
-        shell: bash
-        run: scripts/package.sh ${{ matrix.triple }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sarust-packer-${{ matrix.triple }}
-          path: dist/*
-          if-no-files-found: error
 
   android:
     name: APK Android (arm64-v8a)
