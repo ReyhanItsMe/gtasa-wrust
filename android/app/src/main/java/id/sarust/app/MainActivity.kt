@@ -633,8 +633,7 @@ class MainActivity : Activity() {
 
     /** Folder OBB milik aplikasi: Android/obb/id.sarust.app/. */
     private fun obbDir(): File =
-        getExternalObbDirs()?.firstOrNull()
-            ?: File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
+        File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
 
     /** Folder data milik aplikasi: Android/data/id.sarust.app/files/. */
     private fun dataDir(): File =
