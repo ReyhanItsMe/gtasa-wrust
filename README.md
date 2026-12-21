@@ -57,6 +57,20 @@ scripts/pack.sh verify ./out/main.obb
 scripts/install.sh
 ```
 
+**Artefak rilis dari CI** (halaman Actions → run terbaru → Artifacts):
+
+| Artefak | Platform | Isi |
+| --- | --- | --- |
+| `sarust-release-apk` / `sarust-debug-apk` | Android 8+ | APK arm64-v8a + x86_64 (emulator) |
+| `sarust-packer-x86_64-pc-windows-msvc` | Windows | `.zip` (exe) + `.tar.gz` |
+| `sarust-packer-x86_64-unknown-linux-gnu` | Linux x86_64 | `.tar.gz` (bin/docs) + `.deb` (amd64) |
+| `sarust-packer-aarch64-unknown-linux-gnu` | Linux ARM64 | `.tar.gz` + `.deb` (arm64) |
+| `sarust-packer-aarch64-apple-darwin` | macOS Apple Silicon | `.tar.gz` |
+| `sarust-packer-x86_64-apple-darwin` | macOS Intel | `.tar.gz` |
+
+Paket `.deb` memasang `sarust-packer` ke `/usr/bin` + dokumentasi di
+`/usr/share/doc/sarust-packer`; tarball memakai layout `bin/` + `docs/`.
+
 ## Penyimpanan di perangkat
 
 ```

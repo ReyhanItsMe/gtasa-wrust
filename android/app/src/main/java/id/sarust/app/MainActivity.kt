@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageView
@@ -25,30 +26,41 @@ import android.widget.TextView
 import java.io.File
 
 /**
- * Alur masuk sarust (landscape dari awal):
+ * Alur masuk sarust (landscape, layar penuh sejak awal):
  *
- *   1. Intro "Created by" — logo Prixma Studio (putih murni)
- *   2. Intro "with Rust"  — logo Rust (satu per satu, tidak sekaligus)
- *   3. Teks lisensi — jenis teks yang jarang dibaca, muncul beberapa detik
- *   4. Loading — modpack, OBB, data mod, engine (simulasi untuk M0)
- *   5. Menu — "Masuk menu berhasil" + panel setup (izin, OBB, versi native)
+ *   1. Intro "Created by" — logo Prixma Studio (fade + zoom halus)
+ *   2. Intro "with Rust"  — logo Rust (fade + zoom halus; ketuk = skip)
+ *   3. Teks lisensi       — legal text + blok versi di bawahnya
+ *   4. Menu Izin          — gerbang izin: belum diberikan -> menu izin;
+ *                           sudah diberikan -> "silakan relog" -> menu utama
+ *   5. Loading            — modpack, OBB, data mod, engine (folder otomatis dibuat)
+ *   6. Menu               — "Masuk menu berhasil"
  *
- * Menu penuh dan start game menyusul di milestone berikutnya.
+ * Folder tujuan (/sarust/{obb,data,plugins}) dibuat otomatis begitu izin
+ * diberikan — kosong tidak apa-apa, yang penting struktur sesuai spesifikasi.
  */
 class MainActivity : Activity() {
 
+    private enum class Stage { INTRO_PRIXMA, INTRO_RUST, LICENSE, PERMISSION, LOADING, MENU }
+
+    private var stage: Stage = Stage.INTRO_PRIXMA
     private lateinit var statusText: TextView
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Layar penuh sejak awal — intro terasa seperti boot game.
         @Suppress("DEPRECATION")
         window.addFlags(
             WindowManager.LayoutParams.FLAG_FULLSCREEN or
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
         showIntroPrixma()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Kembali dari layar pengaturan izin -> perbarui gerbang izin.
+        if (stage == Stage.PERMISSION) showPermissionGate()
     }
 
     override fun onDestroy() {
@@ -62,74 +74,205 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (::statusText.isInitialized) refreshStatus()
+        if (stage == Stage.PERMISSION) showPermissionGate()
+        else if (::statusText.isInitialized && stage == Stage.MENU) refreshStatus()
     }
 
     // =====================================================================
-    // Panggung 1-2: intro (satu per satu)
+    // Panggung 1-2: intro (fade + zoom halus, ketuk = skip)
     // =====================================================================
 
     private fun showIntroPrixma() {
-        val root = stageLayout()
-        root.addView(mkText("Created by", 15f, 0xFFB8B8B8.toInt()))
-        root.addView(spacer(20))
-        root.addView(ImageView(this).apply {
+        stage = Stage.INTRO_PRIXMA
+        val root = baseLayout()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        content.addView(mkText("Created by", 15f, 0xFFB8B8B8.toInt()))
+        content.addView(spacer(20))
+        content.addView(ImageView(this).apply {
             setImageResource(R.drawable.prixma_logo)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(dp(520), dp(186))
         })
+        root.addView(content)
         setContentView(root)
+        fadeZoomIn(content)
         root.skipOnTap { showIntroRust() }
         handler.postDelayed({ showIntroRust() }, 2200)
     }
 
     private fun showIntroRust() {
-        val root = stageLayout()
-        root.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_rust)
-            imageTintList = ColorStateList.valueOf(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(dp(120), dp(120))
+        stage = Stage.INTRO_RUST
+        val root = baseLayout()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        content.addView(ImageView(this).apply {
+            setImageResource(R.drawable.rust_logo)
+            layoutParams = LinearLayout.LayoutParams(dp(150), dp(156))
         })
-        root.addView(spacer(18))
-        root.addView(mkText("with Rust", 24f, Color.WHITE, bold = true))
+        content.addView(spacer(16))
+        content.addView(mkText("with Rust", 24f, Color.WHITE, bold = true))
+        root.addView(content)
         setContentView(root)
+        fadeZoomIn(content)
         root.skipOnTap { showLicense() }
         handler.postDelayed({ showLicense() }, 2200)
     }
 
+    /** Fade-in + zoom halus (0,90 -> 1,0) untuk intro. */
+    private fun fadeZoomIn(view: View) {
+        view.alpha = 0f
+        view.scaleX = 0.90f
+        view.scaleY = 0.90f
+        view.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(750)
+            .start()
+    }
+
     // =====================================================================
-    // Panggung 3: teks lisensi (jarang dibaca, beberapa detik saja)
+    // Panggung 3: teks lisensi + blok versi di bawahnya
     // =====================================================================
 
     private fun showLicense() {
-        val root = stageLayout()
+        stage = Stage.LICENSE
+        val root = baseLayout()
         root.addView(mkText("Informasi Hukum  ·  Legal Notice", 15f, 0xFFE0E0E0.toInt(), bold = true))
-        root.addView(spacer(16))
-        val body = TextView(this).apply {
+        root.addView(spacer(14))
+
+        val scrollContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        scrollContent.addView(TextView(this).apply {
             text = LEGAL_TEXT
             textSize = 11f
             setTextColor(0xFFC9C9C9.toInt())
             setLineSpacing(3f, 1.18f)
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(760), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
+        })
+        scrollContent.addView(spacer(18))
+        scrollContent.addView(TextView(this).apply {
+            text = versionInfo()
+            textSize = 10f
+            setTextColor(0xFF9E9E9E.toInt())
+            setLineSpacing(2f, 1.15f)
+            gravity = Gravity.CENTER
+        })
+
         root.addView(ScrollView(this).apply {
             isFillViewport = true
-            addView(body)
-            layoutParams = LinearLayout.LayoutParams(dp(780), dp(300))
+            addView(scrollContent)
+            layoutParams = LinearLayout.LayoutParams(dp(780), dp(310))
         })
         setContentView(root)
-        root.skipOnTap { showLoading() }
-        handler.postDelayed({ showLoading() }, 5200)
+        root.skipOnTap { showPermissionGate() }
+        handler.postDelayed({ showPermissionGate() }, 5200)
+    }
+
+    /** Blok versi di kaki teks lisensi: app, engine, format, perangkat, dll. */
+    @Suppress("DEPRECATION")
+    private fun versionInfo(): String {
+        val vName: String
+        val vCode: Long
+        try {
+            val pm = packageManager.getPackageInfo(packageName, 0)
+            vName = pm.versionName ?: "?"
+            vCode = if (Build.VERSION.SDK_INT >= 28) pm.longVersionCode else pm.versionCode.toLong()
+        } catch (e: Exception) {
+            return "Versi tidak tersedia"
+        }
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
+        return "─────────────\n" +
+            "Versi aplikasi : $vName (build $vCode)\n" +
+            "Engine native  : ${describeNativeVersion()}\n" +
+            "Format arsip   : v1   ·   Plugin API : v1   ·   Packer : $vName\n" +
+            "Perangkat      : Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), $abi\n" +
+            "Dibangun dengan Rust · kode MIT · logo Rust © Mozilla (CC BY 4.0)"
     }
 
     // =====================================================================
-    // Panggung 4: loading (modpack, OBB, data mod, ...)
+    // Panggung 4: Menu Izin (gerbang sebelum loading)
+    // =====================================================================
+
+    private fun showPermissionGate() {
+        stage = Stage.PERMISSION
+        val root = baseLayout()
+        root.addView(mkText("Menu Izin", 26f, Color.WHITE, bold = true))
+        root.addView(spacer(14))
+
+        val info = TextView(this).apply {
+            textSize = 14f
+            setTextColor(0xFFE0E0E0.toInt())
+            gravity = Gravity.CENTER
+        }
+        root.addView(info)
+        root.addView(spacer(10))
+        val folderInfo = mkText("", 11f, 0xFF9A9A9A.toInt())
+        root.addView(folderInfo)
+        root.addView(spacer(18))
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        if (hasFilePermission()) {
+            // Izin sudah diberikan: siapkan folder tujuan, minta "relog".
+            ensureFolders()
+            info.text = "Izin diberikan ✓\n\nSilakan relog untuk masuk ke menu utama."
+            folderInfo.text = folderStatus()
+            row.addView(Button(this).apply {
+                text = "Relog → Menu Utama"
+                setOnClickListener {
+                    ensureFolders()
+                    showLoading()
+                }
+            })
+            row.addView(spacer(12))
+            row.addView(Button(this).apply {
+                text = "Periksa ulang"
+                setOnClickListener { showPermissionGate() }
+            })
+        } else {
+            info.text = "Izin belum diberikan.\n\n" +
+                "sarust butuh izin akses file untuk membaca OBB dan mod milikmu.\n" +
+                "Setelah izin diberikan, kembali ke aplikasi — menu ini akan memperbarui sendiri."
+            folderInfo.text = "Folder obb/ data/ plugins/ dibuat otomatis setelah izin diberikan."
+            row.addView(Button(this).apply {
+                text = "Minta izin akses file"
+                setOnClickListener { requestFilePermission() }
+            })
+            row.addView(spacer(12))
+            row.addView(Button(this).apply {
+                text = "Buka pengaturan izin"
+                setOnClickListener { openPermissionSettings() }
+            })
+            row.addView(spacer(12))
+            row.addView(Button(this).apply {
+                text = "Periksa ulang"
+                setOnClickListener { showPermissionGate() }
+            })
+        }
+        root.addView(row)
+        setContentView(root)
+    }
+
+    // =====================================================================
+    // Panggung 5: loading (folder tujuan dipastikan ada di sini)
     // =====================================================================
 
     private fun showLoading() {
-        val root = stageLayout()
+        stage = Stage.LOADING
+        ensureFolders()
+        val root = baseLayout()
         root.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
             layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
@@ -167,11 +310,12 @@ class MainActivity : Activity() {
     }
 
     // =====================================================================
-    // Panggung 5: menu (masuk menu berhasil + panel setup)
+    // Panggung 6: menu utama
     // =====================================================================
 
     private fun showMenu() {
-        val root = stageLayout()
+        stage = Stage.MENU
+        val root = baseLayout()
         root.gravity = Gravity.CENTER_HORIZONTAL
         root.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -220,7 +364,7 @@ class MainActivity : Activity() {
     }
 
     // =====================================================================
-    // Panel setup: izin, cek OBB, versi engine native
+    // Status, izin, dan folder tujuan
     // =====================================================================
 
     private fun refreshStatus() {
@@ -230,8 +374,37 @@ class MainActivity : Activity() {
             .append('\n')
         sb.append("Engine native   : ").append(describeNativeVersion()).append('\n')
         sb.append('\n')
+        sb.append(folderStatus()).append('\n').append('\n')
         sb.append(describeObb())
         statusText.text = sb.toString()
+    }
+
+    /**
+     * Buat struktur folder tujuan sesuai spesifikasi:
+     * /storage/emulated/0/sarust/{obb, data, plugins} — kosong tidak apa-apa.
+     */
+    private fun ensureFolders(): Boolean {
+        if (!hasFilePermission()) return false
+        return try {
+            val base = sarustDir()
+            val dirs = listOf(File(base, "obb"), File(base, "data"), File(base, "plugins"))
+            dirs.forEach { it.mkdirs() }
+            dirs.all { it.isDirectory }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun folderStatus(): String {
+        val base = sarustDir()
+        val obb = File(base, "obb").isDirectory
+        val data = File(base, "data").isDirectory
+        val plugins = File(base, "plugins").isDirectory
+        return if (obb && data && plugins) {
+            "Folder siap: ${base.absolutePath}\n - obb/   - data/   - plugins/"
+        } else {
+            "Folder belum lengkap (butuh izin akses file)"
+        }
     }
 
     private fun hasFilePermission(): Boolean =
@@ -277,8 +450,7 @@ class MainActivity : Activity() {
         }
         val obbDir = File(sarustDir(), "obb")
         if (!obbDir.isDirectory) {
-            return "OBB: folder ${obbDir.absolutePath} belum ada.\n" +
-                "Jalankan packer di PC lalu salin hasilnya ke folder itu."
+            return "OBB: folder ${obbDir.absolutePath} belum ada."
         }
         val files = obbDir.listFiles()?.sortedBy { it.name } ?: emptyList()
         if (files.isEmpty()) {
@@ -312,7 +484,7 @@ class MainActivity : Activity() {
     // Pembantu tampilan
     // =====================================================================
 
-    private fun stageLayout(): LinearLayout = LinearLayout(this).apply {
+    private fun baseLayout(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setBackgroundResource(R.drawable.bg_intro)

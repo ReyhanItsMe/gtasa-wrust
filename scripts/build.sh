@@ -13,10 +13,12 @@ cargo build --release -p sarust-packer
 echo "    -> target/release/sarust-packer"
 
 if command -v cargo-ndk >/dev/null 2>&1 && [[ -n "${ANDROID_NDK_HOME:-}${ANDROID_NDK_ROOT:-}" ]]; then
-    echo "==> Android: native lib (arm64-v8a)"
+    echo "==> Android: native lib (arm64-v8a + x86_64)"
     cargo ndk --target arm64-v8a build --release -p sarust-android-entry
-    mkdir -p android/app/src/main/jniLibs/arm64-v8a
+    cargo ndk --target x86_64 build --release -p sarust-android-entry
+    mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
     cp target/aarch64-linux-android/release/libsarust.so android/app/src/main/jniLibs/arm64-v8a/
+    cp target/x86_64-linux-android/release/libsarust.so android/app/src/main/jniLibs/x86_64/
 
     echo "==> Android: APK (debug)"
     (cd android && gradle :app:assembleDebug)
