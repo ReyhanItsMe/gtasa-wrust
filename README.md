@@ -50,18 +50,18 @@ saat didistribusikan.
 scripts/build.sh
 
 # Kompiler aset: seleksi varian GPU + inventory + kemas arsip (docs/obb-format.md)
-# Folder asal = isi bebas (hasil ekstrak OBB dan/atau racikan modpack)
+# Folder asal = isi data modpack (mis. salinan Android/data/<paket>/files)
 scripts/pack.sh build ./aset-game
-# -> modpack/aset-game/aset-game.sarust + build-report.txt (salin ke perangkat)
+# -> data/aset-game/sarust.obb + build-report.txt (salin ke perangkat)
 
 # Mode satu-folder (arsip ditulis di folder asal itu sendiri):
 scripts/pack.sh build ./aset-game --out ./aset-game
 
 # Primitif kemas mentah tanpa seleksi / verifikasi / inspeksi / ekstrak
-scripts/pack.sh pack ./aset-game ./out/aset.sarust
-scripts/pack.sh verify ./modpack/aset-game/aset-game.sarust
-scripts/pack.sh list ./modpack/aset-game/aset-game.sarust
-scripts/pack.sh extract ./modpack/aset-game/aset-game.sarust ./out/ekstrak
+scripts/pack.sh pack ./aset-game ./out/sarust.obb
+scripts/pack.sh verify ./data/aset-game/sarust.obb
+scripts/pack.sh list ./data/aset-game/sarust.obb
+scripts/pack.sh extract ./data/aset-game/sarust.obb ./out/ekstrak
 
 # Instal APK debug ke perangkat via adb
 scripts/install.sh
@@ -85,11 +85,11 @@ Paket `.deb` memasang `sarust-packer` ke `/usr/bin` + dokumentasi di
 ## Kompiler di dalam aplikasi
 
 APK sarust sudah membawa kompiler asetnya sendiri — **tanpa PC, tanpa Termux**.
-Di menu utama: tekan **Pilih** pada baris *Asal* (folder isi OBB + modpack) dan
-*Output* (default: `sarust/modpack/<nama-folder-asal>`), lalu tekan **Mulai
-compile**. Tersedia progress bar + status per berkas; hasilnya arsip
-`<nama-folder-asal>.sarust` + `build-report.txt`, aturan seleksi varian GPU
-sama persis dengan CLI.
+Di menu utama: tekan **Pilih** pada baris *Asal* (folder **data modpack** — isi
+`Android/data/<paket>/files`) dan *Output* (default: `sarust/data/sarust/`),
+lalu tekan **Mulai compile**. Tersedia progress bar + status per berkas;
+hasilnya **`sarust.obb`** + `build-report.txt`, aturan seleksi varian GPU sama
+persis dengan CLI. Jika aplikasi crash, catatannya ditulis ke `sarust/logs/`.
 
 ## Alternatif: packer dari Termux atau PC
 
@@ -119,7 +119,7 @@ unzip -q ~/storage/shared/Android/obb/<paket>/patch.*.obb -d <folder-asal>
 
 # 4. Build arsip langsung ke folder perangkat:
 ~/bin/sarust-packer build <folder-asal> \
-    --out ~/storage/shared/sarust/modpack/<folder-asal>
+    --out ~/storage/shared/sarust/data/sarust
 ```
 
 Biner CI di-link terhadap Bionic Android (API 24+) sehingga langsung jalan di
@@ -136,9 +136,8 @@ cargo build --release -p sarust-packer
 
 ```
 /storage/emulated/0/sarust/
-├── modpack/  <nama-folder>/<nama-folder>.sarust — hasil `sarust-packer build`
-├── obb/      arsip (peta lama; kompatibilitas)
-├── data/     config.toml, daftar mod
+├── data/     <nama>/sarust.obb + build-report.txt — hasil kompiler (data modpack)
+├── logs/     crash-*.txt dan panic-*.txt (diisi otomatis bila ada crash)
 └── plugins/  plugin *.so
 ```
 

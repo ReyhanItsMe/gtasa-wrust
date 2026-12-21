@@ -26,6 +26,50 @@ static FASE: Mutex<String> = Mutex::new(String::new());
 static PESAN: Mutex<String> = Mutex::new(String::new());
 static RINGKASAN: Mutex<String> = Mutex::new(String::new());
 
+// Folder log crash (diisi dari Kotlin via `nativeInit`): <sarust>/logs.
+static LOG_DIR: Mutex<String> = Mutex::new(String::new());
+static HOOK_TERPASANG: AtomicBool = AtomicBool::new(false);
+
+/// Tulis catatan panic native ke `<log_dir>/panic-<epoch_ms>.txt`.
+fn tulis_log_panic(pesan: &str) {
+    let dir = LOG_DIR.lock().map(|d| d.clone()).unwrap_or_default();
+    if dir.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::write(
+        Path::new(&dir).join(format!("panic-{ms}.txt")),
+        format!("panic native sarust\nwaktu: {ms} ms sejak epoch\n\n{pesan}\n"),
+    );
+}
+
+/// `Java_id_sarust_app_MainActivity_nativeInit` — siapkan folder log crash dan
+/// pasang panic hook native (sekali panggil).
+#[no_mangle]
+pub extern "system" fn Java_id_sarust_app_MainActivity_nativeInit(
+    mut env: JNIEnv,
+    _this: JClass,
+    log_dir: JString,
+) {
+    if let Ok(s) = env.get_string(&log_dir) {
+        if let Ok(mut d) = LOG_DIR.lock() {
+            *d = s.into();
+        }
+    }
+    if HOOK_TERPASANG
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        std::panic::set_hook(Box::new(|info| {
+            tulis_log_panic(&format!("{info}"));
+        }));
+    }
+}
+
 fn setel_progres(done: usize, total: usize, fase: &str, pesan: &str) {
     DONE.store(done, Ordering::Relaxed);
     TOTAL.store(total, Ordering::Relaxed);
@@ -74,12 +118,16 @@ pub extern "system" fn Java_id_sarust_app_MainActivity_nativeBuild(
     }
     setel_progres(0, 0, "memindai", "");
 
-    let hasil = sarust_packer::build_folder(Path::new(&src), Some(Path::new(&dst)), &mut |p| {
-        setel_progres(p.done, p.total, &p.fase, &p.pesan);
-    });
+    // Panic native tidak boleh membawa proses mati diam-diam: tangkap, tulis
+    // ke sarust/logs/, lalu laporkan ke UI.
+    let hasil = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sarust_packer::build_folder(Path::new(&src), Some(Path::new(&dst)), &mut |p| {
+            setel_progres(p.done, p.total, &p.fase, &p.pesan);
+        })
+    }));
 
     let (kode, ringkas) = match hasil {
-        Ok(h) => {
+        Ok(Ok(h)) => {
             let ringkas = format!(
                 "{}\n{} dikemas, {} dibuang, {} perlu konversi. Arsip: {}",
                 h.laporan
@@ -94,7 +142,11 @@ pub extern "system" fn Java_id_sarust_app_MainActivity_nativeBuild(
             );
             (0, ringkas)
         }
-        Err(e) => (1, format!("Gagal: {e}")),
+        Ok(Err(e)) => (1, format!("Gagal: {e}")),
+        Err(_) => {
+            tulis_log_panic("panic saat build_folder (lihat pesan panic di atas)");
+            (1, "Gagal: panic native — detail di sarust/logs/".to_string())
+        }
     };
     if let Ok(mut r) = RINGKASAN.lock() {
         *r = ringkas;

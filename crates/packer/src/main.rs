@@ -28,9 +28,9 @@ struct Cli {
 enum Command {
     /// Kompiler aset: seleksi varian + inventory + kemas folder asal
     ///
-    /// Keluaran default: modpack/<nama-folder-asal>/<nama-folder-asal>.sarust
-    /// + build-report.txt. Lewati --out untuk memilih folder keluaran lain
-    /// (mis. folder asal itu sendiri untuk mode satu-folder).
+    /// Keluaran default: data/<nama-folder-asal>/sarust.obb + build-report.txt.
+    /// Lewati --out untuk memilih folder keluaran lain (mis. folder asal itu
+    /// sendiri untuk mode satu-folder).
     Build {
         /// Folder asal (isi bebas: hasil OBB ori, racikan modpack, dst.)
         #[arg(value_name = "FOLDER_ASAL")]
@@ -162,7 +162,12 @@ fn pack(input: &Path, output: &Path) -> Result<(), ArchiveError> {
     }
     let tmp = output.with_extension("sarust.tmp");
     {
-        let mut file = fs::File::create(&tmp)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&tmp)?;
         writer.write(&mut file)?;
     }
     fs::rename(&tmp, output)?;
@@ -183,21 +188,20 @@ fn pack(input: &Path, output: &Path) -> Result<(), ArchiveError> {
 // verify / list / extract
 // ---------------------------------------------------------------------------
 
-fn read_archive(path: &Path) -> Result<(Vec<u8>, Archive), ArchiveError> {
-    let data = fs::read(path)?;
+fn read_archive(path: &Path) -> Result<(memmap2::Mmap, Archive), ArchiveError> {
+    // mmap: arsip ber-GB tidak pernah dimuat utuh ke memori.
+    let file = fs::File::open(path)?;
+    let data = unsafe { memmap2::Mmap::map(&file) }?;
     let arsip = Archive::open(&data)?;
     Ok((data, arsip))
 }
 
 fn verify(path: &Path) -> Result<(), ArchiveError> {
-    let (data, arsip) = read_archive(path)?;
-    for entry in arsip.entries() {
-        arsip.read_entry(&data, entry)?;
-    }
+    // Streaming: buffer tetap ~256 KiB walau arsip ber-GB.
+    let jumlah = sarust_archive::verify_file(path)?;
     println!(
-        "OK: {} aset tervalidasi (magic, versi {}, CRC entri, hash index & footer)",
-        arsip.entries().len(),
-        arsip.header().format_version
+        "OK: {jumlah} aset tervalidasi (magic, versi {}, CRC entri, hash index & footer)",
+        sarust_archive::FORMAT_VERSION
     );
     Ok(())
 }

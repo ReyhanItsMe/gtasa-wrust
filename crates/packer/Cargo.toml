@@ -17,3 +17,4 @@ path = "src/lib.rs"
 [dependencies]
 clap.workspace = true
 sarust-archive.workspace = true
+memmap2.workspace = true

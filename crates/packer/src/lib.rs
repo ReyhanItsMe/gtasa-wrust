@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sarust_archive::{Archive, ArchiveWriter, AssetKind};
+use sarust_archive::{ArchiveWriter, AssetKind};
 
 // ---------------------------------------------------------------------------
 // Seleksi varian GPU texdb
@@ -108,6 +108,8 @@ pub fn diabaikan(nama: &str) -> bool {
     berkas.starts_with('.')
         || berkas.ends_with(".sarust")
         || berkas.ends_with(".sarust.tmp")
+        || berkas.eq_ignore_ascii_case("sarust.obb")
+        || berkas.eq_ignore_ascii_case("sarust.obb.tmp")
         || berkas.eq_ignore_ascii_case("build-report.txt")
 }
 
@@ -176,9 +178,9 @@ pub struct HasilBuild {
 
 /// Kompilasi folder asal menjadi satu arsip `.sarust` + `build-report.txt`.
 ///
-/// `out_dir` = folder keluaran; `None` = `modpack/<nama-folder-asal>` relatif
-/// terhadap direktori kerja saat ini. `progres` dipanggil antar langkah dan
-/// per berkas.
+/// `out_dir` = folder keluaran; `None` = `data/<nama-folder-asal>` relatif
+/// terhadap direktori kerja saat ini. Nama arsip selalu `sarust.obb`.
+/// `progres` dipanggil antar langkah dan per berkas.
 pub fn build_folder(
     input: &Path,
     out_dir: Option<&Path>,
@@ -243,15 +245,17 @@ pub fn build_folder(
                     }
                     _ => (nama.clone(), None),
                 };
-                let data = fs::read(abs).map_err(|e| format!("gagal baca {}: {e}", abs.display()))?;
+                // Streaming: cukup catat sumber berkas — isinya dibaca saat
+                // menulis, satu per satu (hemat memori untuk data ber-GB).
+                let ukuran = fs::metadata(abs).map_err(|e| format!("gagal stat {}: {e}", abs.display()))?.len();
                 let kind = abs
                     .extension()
                     .map(|e| AssetKind::from_extension(&e.to_string_lossy()))
                     .unwrap_or(AssetKind::Unknown);
                 let slot = inventory.entry(format!("{kind:?}")).or_insert((0, 0));
                 slot.0 += 1;
-                slot.1 += data.len() as u64;
-                writer.add(&nama_arsip, kind, data).map_err(|e| e.to_string())?;
+                slot.1 += ukuran;
+                writer.add_file(&nama_arsip, abs, kind).map_err(|e| e.to_string())?;
                 jumlah_simpan += 1;
                 match catatan {
                     Some(c) => laporan.push(format!("catatan  {nama} -> {nama_arsip}  ({c})")),
@@ -261,12 +265,12 @@ pub fn build_folder(
         }
     }
 
-    // Folder keluaran + nama arsip mengikuti nama folder asal.
+    // Folder keluaran + nama arsip standar: sarust.obb.
     let out_dir = out_dir
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("modpack").join(&nama_folder));
+        .unwrap_or_else(|| PathBuf::from("data").join(&nama_folder));
     fs::create_dir_all(&out_dir).map_err(|e| format!("gagal buat {}: {e}", out_dir.display()))?;
-    let arsip_path = out_dir.join(format!("{nama_folder}.sarust"));
+    let arsip_path = out_dir.join("sarust.obb");
 
     // Tulis ke berkas sementara lalu rename (atomik).
     progres(Progres {
@@ -275,25 +279,27 @@ pub fn build_folder(
         fase: "menulis".into(),
         pesan: arsip_path.display().to_string(),
     });
-    let tmp_path = out_dir.join(format!("{nama_folder}.sarust.tmp"));
+    let tmp_path = out_dir.join("sarust.obb.tmp");
     {
-        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| e.to_string())?;
         writer.write(&mut file).map_err(|e| e.to_string())?;
     }
     fs::rename(&tmp_path, &arsip_path).map_err(|e| e.to_string())?;
 
-    // Verifikasi segera setelah menulis.
+    // Verifikasi segera setelah menulis (streaming, tanpa memuat arsip).
     progres(Progres {
         done: total,
         total,
         fase: "memverifikasi".into(),
         pesan: String::new(),
     });
-    let data = fs::read(&arsip_path).map_err(|e| e.to_string())?;
-    let arsip = Archive::open(&data).map_err(|e| e.to_string())?;
-    for entry in arsip.entries() {
-        arsip.read_entry(&data, entry).map_err(|e| e.to_string())?;
-    }
+    let jumlah_entri = sarust_archive::verify_file(&arsip_path).map_err(|e| e.to_string())?;
 
     // Ringkasan.
     let mut total_raw: u64 = 0;
@@ -322,8 +328,7 @@ pub fn build_folder(
         "\nRangkuman: {jumlah_simpan} dikemas, {jumlah_buang} dibuang, {jumlah_catat} perlu konversi lanjutan\n"
     ));
     ringkas.push_str(&format!(
-        "Verifikasi: {} aset OK (magic, CRC entri, hash index & footer)\n",
-        arsip.entries().len()
+        "Verifikasi: {jumlah_entri} aset OK (magic, CRC entri, hash index & footer)\n"
     ));
 
     let report_path = out_dir.join("build-report.txt");
@@ -354,6 +359,7 @@ pub fn build_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sarust_archive::Archive;
 
     fn daftar(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

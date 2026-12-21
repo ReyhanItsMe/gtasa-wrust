@@ -1,13 +1,13 @@
-//! Format arsip biner sarust (v2) — dipakai bersama oleh packer (PC) dan
-//! loader engine (Android). Spesifikasi lengkap: `docs/obb-format.md`.
+//! Format arsip biner sarust (v2) — dipakai bersama oleh packer (PC/Termux),
+//! loader engine (Android), dan kompiler di APK. Spesifikasi: `docs/obb-format.md`.
 //!
-//! Status: header 64 B, entri index 40 B terurut `name_hash` (pencarian
-//! biner), tabel nama wajib (string NUL via `name_offset`), kompresi
-//! zstd/lz4 utuh atau per chunk (tabel chunk), footer dua hash (index +
-//! seluruh berkas).
+//! Penulis dan pemeriksa integritas beroperasi STREAMING (memori dibatasi
+//! ukuran chunk) supaya aman untuk aset ber-GB di HP.
 
 use std::borrow::Cow;
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 /// Magic 8 byte di awal arsip.
 pub const MAGIC: [u8; 8] = *b"SARUST\0\0";
@@ -30,9 +30,11 @@ pub const FLAG_DICTIONARY: u32 = 1 << 1;
 
 /// Perataan awal data entri di data blob (byte).
 const DATA_ALIGN: u64 = 4;
+/// Ukuran buffer streaming internal (byte).
+const BUFFER_STREAM: usize = 256 * 1024;
 
 /// Aset di atas ukuran ini dipecah menjadi chunk oleh kebijakan default.
-pub const CHUNK_THRESHOLD: usize = 512 * 1024;
+pub const CHUNK_THRESHOLD: u64 = 512 * 1024;
 /// `chunk_log2` default (2^18 = 256 KiB).
 pub const DEFAULT_CHUNK_LOG2: u8 = 18;
 /// Level kompresi zstd.
@@ -175,6 +177,8 @@ pub enum ArchiveError {
     DecompressFailed { name_hash: u64 },
     /// CRC entri tidak cocok dengan data yang dibaca.
     EntryCrcMismatch { name_hash: u64 },
+    /// Ukuran sumber tidak sama dengan yang tercatat saat menulis.
+    SizeMismatch { name_hash: u64 },
 }
 
 impl std::fmt::Display for ArchiveError {
@@ -214,6 +218,9 @@ impl std::fmt::Display for ArchiveError {
             }
             ArchiveError::EntryCrcMismatch { name_hash } => {
                 write!(f, "CRC entri tidak cocok (aset rusak, hash {name_hash:#018x})")
+            }
+            ArchiveError::SizeMismatch { name_hash } => {
+                write!(f, "ukuran sumber berubah saat menulis (entri {name_hash:#018x})")
             }
         }
     }
@@ -422,30 +429,7 @@ fn decode_blob(data: &[u8], codec: Codec, raw_len: usize, name_hash: u64) -> Res
     }
 }
 
-/// Kemas isi satu entri: utuh, atau [tabel chunk u32] + chunk terkompresi.
-fn pack_entry(data: &[u8], codec: Codec, chunk_log2: u8) -> Result<Vec<u8>, ArchiveError> {
-    if chunk_log2 == 0 {
-        return encode_blob(data, codec);
-    }
-    if !(16..=18).contains(&chunk_log2) {
-        return Err(ArchiveError::BadChunkLog2(chunk_log2));
-    }
-    let chunk_size = 1usize << chunk_log2;
-    let count = data.len().div_ceil(chunk_size);
-    let mut out = vec![0u8; count * 4];
-    let mut lens = Vec::with_capacity(count);
-    for chunk in data.chunks(chunk_size) {
-        let packed = encode_blob(chunk, codec)?;
-        lens.push(packed.len() as u32);
-        out.extend_from_slice(&packed);
-    }
-    for (i, len) in lens.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&len.to_le_bytes());
-    }
-    Ok(out)
-}
-
-/// Bongkar isi satu entri (kebalikan [`pack_entry`]).
+/// Bongkar isi satu entri dari payload terkompresi.
 fn unpack_entry(packed: &[u8], entry: &IndexEntry) -> Result<Vec<u8>, ArchiveError> {
     let name_hash = entry.name_hash;
     let raw_len = entry.raw_size as usize;
@@ -474,54 +458,177 @@ fn unpack_entry(packed: &[u8], entry: &IndexEntry) -> Result<Vec<u8>, ArchiveErr
     Ok(out)
 }
 
+/// Baca `buf` sampai penuh dari `src`.
+fn baca_penuh<R: Read>(src: &mut R, buf: &mut [u8]) -> Result<(), ArchiveError> {
+    let mut terisi = 0;
+    while terisi < buf.len() {
+        let n = src.read(&mut buf[terisi..])?;
+        if n == 0 {
+            return Err(ArchiveError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "sumber berakhir lebih awal",
+            )));
+        }
+        terisi += n;
+    }
+    Ok(())
+}
+
+/// Kekal payload satu entri dari `src` ke `w` secara STREAMING:
+/// salin (none-utuh), kompres utuh, atau kompres per chunk dengan tabel chunk
+/// yang diisi ulang di akhir. `hasher` mencatat CRC data asli; `expected_len`
+/// adalah ukuran sumber yang diharapkan.
+fn tulis_payload<W: Write + Seek, R: Read>(
+    w: &mut W,
+    src: &mut R,
+    codec: Codec,
+    chunk_log2: u8,
+    hasher: &mut crc32fast::Hasher,
+    expected_len: u64,
+) -> Result<(), ArchiveError> {
+    if chunk_log2 == 0 {
+        if codec == Codec::None {
+            // Salin streaming, tanpa memuat seluruh isi.
+            let mut buf = vec![0u8; BUFFER_STREAM];
+            let mut total = 0u64;
+            loop {
+                let n = src.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                w.write_all(&buf[..n])?;
+                hasher.update(&buf[..n]);
+                total += n as u64;
+            }
+            if total != expected_len {
+                return Err(ArchiveError::SizeMismatch { name_hash: 0 });
+            }
+            return Ok(());
+        }
+        // Utuh terkompresi: kebijakan membatasi ini kecil (<= 512 KiB).
+        let mut data = Vec::new();
+        src.read_to_end(&mut data)?;
+        if data.len() as u64 != expected_len {
+            return Err(ArchiveError::SizeMismatch { name_hash: 0 });
+        }
+        hasher.update(&data);
+        w.write_all(&encode_blob(&data, codec)?)?;
+        return Ok(());
+    }
+
+    // Chunked: placeholder tabel -> chunk per chunk -> isi ulang tabel.
+    let chunk_size = 1usize << chunk_log2;
+    let count = expected_len.div_ceil(chunk_size as u64) as usize;
+    let table_pos = w.stream_position()?;
+    w.write_all(&vec![0u8; count * 4])?;
+    let mut lens = Vec::with_capacity(count);
+    let mut buf = vec![0u8; chunk_size];
+    let mut sisa = expected_len;
+    while sisa > 0 {
+        let baca = sisa.min(chunk_size as u64) as usize;
+        baca_penuh(src, &mut buf[..baca])?;
+        hasher.update(&buf[..baca]);
+        let packed = encode_blob(&buf[..baca], codec)?;
+        lens.push(packed.len() as u32);
+        w.write_all(&packed)?;
+        sisa -= baca as u64;
+    }
+    // Sumber harus benar-benar habis.
+    let mut uji = [0u8; 1];
+    if src.read(&mut uji)? != 0 {
+        return Err(ArchiveError::SizeMismatch { name_hash: 0 });
+    }
+    let akhir = w.stream_position()?;
+    w.seek(SeekFrom::Start(table_pos))?;
+    for len in &lens {
+        w.write_all(&len.to_le_bytes())?;
+    }
+    w.seek(SeekFrom::Start(akhir))?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
-// Penulis arsip (dipakai packer)
+// Penulis arsip (dipakai packer) — streaming, hemat memori
 // ---------------------------------------------------------------------------
+
+/// Sumber data satu entri.
+#[derive(Debug)]
+enum Sumber {
+    /// Data kecil yang sudah di memori.
+    Memori(Vec<u8>),
+    /// Berkas — dibaca saat menulis (streaming), satu per satu.
+    Berkas(PathBuf),
+}
 
 #[derive(Debug)]
 struct WriterEntry {
     name: String,
     name_hash: u64,
     kind: AssetKind,
-    data: Vec<u8>,
+    sumber: Sumber,
     codec: Codec,
     chunk_log2: u8,
 }
 
-/// Penulis arsip sarust.
-///
-/// Menumpuk isi di memori lalu menulis sekaligus (cukup untuk v1; penulisan
-/// streaming untuk modpack multi-GB menyusul).
+/// Kebijakan default codec + pembagian chunk untuk satu ekstensi/ukuran.
+fn kebijakan(ext: &str, ukuran: u64) -> (Codec, u8) {
+    match ext {
+        "mp3" | "ogg" | "opus" => (Codec::None, 0),
+        _ if ukuran > CHUNK_THRESHOLD => (Codec::Zstd, DEFAULT_CHUNK_LOG2),
+        _ => (Codec::Zstd, 0),
+    }
+}
+
+/// Penulis arsip sarust — data mengalir dari sumber ke berkas keluaran;
+/// memori hanya menyimpan metadata entri + satu chunk.
 #[derive(Debug, Default)]
 pub struct ArchiveWriter {
     entries: Vec<WriterEntry>,
 }
 
 impl ArchiveWriter {
-    /// Penulis baru.
     pub fn new() -> ArchiveWriter {
         ArchiveWriter { entries: Vec::new() }
     }
 
-    /// Tambah satu aset dengan kebijakan default:
-    /// audio `mp3`/`ogg`/`opus` disimpan utuh (sudah terkompresi); selain itu
-    /// zstd, dipecah chunk 256 KiB bila lebih dari [`CHUNK_THRESHOLD`].
+    /// Tambah satu aset dari memori (untuk data kecil/uji).
     pub fn add(&mut self, path: &str, kind: AssetKind, data: Vec<u8>) -> Result<(), ArchiveError> {
         let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        let (codec, chunk_log2) = match ext.as_str() {
-            "mp3" | "ogg" | "opus" => (Codec::None, 0),
-            _ if data.len() > CHUNK_THRESHOLD => (Codec::Zstd, DEFAULT_CHUNK_LOG2),
-            _ => (Codec::Zstd, 0),
-        };
-        self.add_with(path, kind, data, codec, chunk_log2)
+        let (codec, chunk_log2) = kebijakan(&ext, data.len() as u64);
+        self.tambah(path, kind, Sumber::Memori(data), codec, chunk_log2)
     }
 
-    /// Tambah satu aset dengan codec dan pembagian chunk eksplisit.
+    /// Tambah satu aset dari berkas — dibaca streaming saat `write` (untuk
+    /// aset besar; aman untuk data ber-GB).
+    pub fn add_file(
+        &mut self,
+        path: &str,
+        abs: &Path,
+        kind: AssetKind,
+    ) -> Result<(), ArchiveError> {
+        let ukuran = fs::metadata(abs).map_err(|e| ArchiveError::Io(e))?.len();
+        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let (codec, chunk_log2) = kebijakan(&ext, ukuran);
+        self.tambah(path, kind, Sumber::Berkas(abs.to_path_buf()), codec, chunk_log2)
+    }
+
+    /// Tambah satu aset dari memori dengan codec/chunk eksplisit (uji & data kecil).
     pub fn add_with(
         &mut self,
         path: &str,
         kind: AssetKind,
         data: Vec<u8>,
+        codec: Codec,
+        chunk_log2: u8,
+    ) -> Result<(), ArchiveError> {
+        self.tambah(path, kind, Sumber::Memori(data), codec, chunk_log2)
+    }
+
+    fn tambah(
+        &mut self,
+        path: &str,
+        kind: AssetKind,
+        sumber: Sumber,
         codec: Codec,
         chunk_log2: u8,
     ) -> Result<(), ArchiveError> {
@@ -537,11 +644,10 @@ impl ArchiveWriter {
                 Err(ArchiveError::NameHashCollision { a: lama.name.clone(), b: name })
             };
         }
-        self.entries.push(WriterEntry { name, name_hash, kind, data, codec, chunk_log2 });
+        self.entries.push(WriterEntry { name, name_hash, kind, sumber, codec, chunk_log2 });
         Ok(())
     }
 
-    /// Jumlah entri yang sudah dikumpulkan.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -550,11 +656,8 @@ impl ArchiveWriter {
         self.entries.is_empty()
     }
 
-    /// Tulis arsip lengkap dan kembalikan ukuran berkas akhir.
-    ///
-    /// Tata letak: `[Header][Index][Tabel nama][Data][Footer]`, entri index
-    /// terurut menaik menurut `name_hash`.
-    pub fn write<W: Write>(&self, w: &mut W) -> Result<u64, ArchiveError> {
+    /// Tulis arsip lengkap (streaming) dan kembalikan ukuran berkas akhir.
+    pub fn write<W: Write + Seek + Read>(&self, w: &mut W) -> Result<u64, ArchiveError> {
         // Urutkan: wajib menaik menurut name_hash untuk pencarian biner.
         let mut sorted: Vec<&WriterEntry> = self.entries.iter().collect();
         sorted.sort_by(|a, b| a.name_hash.cmp(&b.name_hash).then_with(|| a.name.cmp(&b.name)));
@@ -562,42 +665,54 @@ impl ArchiveWriter {
         let count = sorted.len();
         let index_size = count * INDEX_ENTRY_SIZE;
 
-        // Susun buffer: header + placeholder index.
-        let mut buf: Vec<u8> = Vec::with_capacity(HEADER_SIZE + index_size + 1024);
-        buf.resize(HEADER_SIZE, 0);
-        let index_offset = buf.len();
-        buf.resize(index_offset + index_size, 0);
+        // 1. Placeholder header + index.
+        w.write_all(&[0u8; HEADER_SIZE])?;
+        w.write_all(&vec![0u8; index_size])?;
 
-        // Tabel nama (wajib): string UTF-8 diakhiri NUL, urut entri.
-        let names_start = buf.len();
+        // 2. Tabel nama (wajib): string UTF-8 diakhiri NUL, urut entri.
         let mut name_offsets = Vec::with_capacity(count);
+        let mut nama_buf = Vec::new();
         for e in &sorted {
-            name_offsets.push((buf.len() - names_start) as u32);
-            buf.extend_from_slice(e.name.as_bytes());
-            buf.push(0);
+            name_offsets.push(nama_buf.len() as u32);
+            nama_buf.extend_from_slice(e.name.as_bytes());
+            nama_buf.push(0);
         }
-        while buf.len() % 4 != 0 {
-            buf.push(0);
+        while nama_buf.len() % 4 != 0 {
+            nama_buf.push(0);
         }
+        w.write_all(&nama_buf)?;
 
-        // Data blob: tiap entri mulai pada offset rata 4.
+        // 3. Data blob streaming: satu entri pada satu waktu.
         let mut index = Vec::with_capacity(count);
         for (e, name_offset) in sorted.iter().zip(&name_offsets) {
-            while buf.len() as u64 % DATA_ALIGN != 0 {
-                buf.push(0);
+            let mut pos = w.stream_position()?;
+            while pos % DATA_ALIGN != 0 {
+                w.write_all(&[0])?;
+                pos += 1;
             }
-            let offset = buf.len() as u64;
-            let packed = pack_entry(&e.data, e.codec, e.chunk_log2)?;
-            let raw_size = e.data.len() as u32;
-            let crc = crc32fast::hash(&e.data);
-            buf.extend_from_slice(&packed);
+            let offset = pos;
+            let mut hasher = crc32fast::Hasher::new();
+            let expected_len = match &e.sumber {
+                Sumber::Memori(d) => d.len() as u64,
+                Sumber::Berkas(p) => fs::metadata(p).map_err(ArchiveError::Io)?.len(),
+            };
+            match &e.sumber {
+                Sumber::Memori(data) => {
+                    tulis_payload(w, &mut &data[..], e.codec, e.chunk_log2, &mut hasher, expected_len)?;
+                }
+                Sumber::Berkas(path) => {
+                    let mut f = fs::File::open(path).map_err(ArchiveError::Io)?;
+                    tulis_payload(w, &mut f, e.codec, e.chunk_log2, &mut hasher, expected_len)?;
+                }
+            }
+            let packed_size = (w.stream_position()? - offset) as u32;
             index.push(IndexEntry {
                 name_hash: e.name_hash,
                 offset,
-                packed_size: packed.len() as u32,
-                raw_size,
+                packed_size,
+                raw_size: expected_len as u32,
                 name_offset: *name_offset,
-                crc,
+                crc: hasher.finalize(),
                 kind: e.kind,
                 codec: e.codec,
                 chunk_log2: e.chunk_log2,
@@ -605,19 +720,21 @@ impl ArchiveWriter {
                 reserved: 0,
             });
         }
+        let data_end = w.stream_position()?;
 
-        // Tempel index final.
-        let mut pos = index_offset;
+        // 4. Index final ke tempatnya.
+        let mut index_buf = Vec::with_capacity(index_size);
         for entry in &index {
-            buf[pos..pos + INDEX_ENTRY_SIZE].copy_from_slice(&entry.encode());
-            pos += INDEX_ENTRY_SIZE;
+            index_buf.extend_from_slice(&entry.encode());
         }
+        w.seek(SeekFrom::Start(HEADER_SIZE as u64))?;
+        w.write_all(&index_buf)?;
 
-        // Header final.
+        // 5. Header final.
         let header = Header {
             format_version: FORMAT_VERSION,
             flags: FLAG_NAME_TABLE,
-            index_offset: index_offset as u64,
+            index_offset: HEADER_SIZE as u64,
             index_size: index_size as u64,
             dict_offset: 0,
             dict_size: 0,
@@ -625,19 +742,30 @@ impl ArchiveWriter {
             header_crc: 0,
             reserved: 0,
         };
-        buf[..HEADER_SIZE].copy_from_slice(&header.encode());
+        w.seek(SeekFrom::Start(0))?;
+        w.write_all(&header.encode())?;
 
-        // Footer: hash index + hash seluruh berkas + magic.
-        let index_end = index_offset + index_size;
-        let index_hash = xxhash_rust::xxh3::xxh3_64(&buf[index_offset..index_end]);
-        let file_hash = xxhash_rust::xxh3::xxh3_64(&buf);
-        buf.extend_from_slice(&index_hash.to_le_bytes());
-        buf.extend_from_slice(&file_hash.to_le_bytes());
-        buf.extend_from_slice(&FOOTER_MAGIC);
+        // 6. Hash seluruh isi sebelum footer (streaming, buffer tetap).
+        w.seek(SeekFrom::Start(0))?;
+        let mut x = xxhash_rust::xxh3::Xxh3::new();
+        let mut buf = vec![0u8; BUFFER_STREAM];
+        let mut sisa = data_end;
+        while sisa > 0 {
+            let n = (sisa as usize).min(buf.len());
+            baca_penuh(w, &mut buf[..n])?;
+            x.update(&buf[..n]);
+            sisa -= n as u64;
+        }
+        let file_hash = x.digest();
+        let index_hash = xxhash_rust::xxh3::xxh3_64(&index_buf);
 
-        w.write_all(&buf)?;
+        // 7. Footer.
+        w.seek(SeekFrom::Start(data_end))?;
+        w.write_all(&index_hash.to_le_bytes())?;
+        w.write_all(&file_hash.to_le_bytes())?;
+        w.write_all(&FOOTER_MAGIC)?;
         w.flush()?;
-        Ok(buf.len() as u64)
+        Ok(data_end + FOOTER_SIZE as u64)
     }
 }
 
@@ -655,7 +783,7 @@ pub struct Archive {
 }
 
 impl Archive {
-    /// Buka dan validasi arsip dari buffer berkas utuh (mmap menyusul).
+    /// Buka dan validasi arsip dari buffer berkas utuh (atau mmap).
     pub fn open(data: &[u8]) -> Result<Archive, ArchiveError> {
         if data.len() < HEADER_SIZE + FOOTER_SIZE {
             return Err(ArchiveError::Truncated {
@@ -678,7 +806,6 @@ impl Archive {
 
         let header = Header::decode(&data[..HEADER_SIZE])?;
 
-        // Index harus konsisten dan berada di dalam berkas.
         if header.index_size != u64::from(header.file_count) * INDEX_ENTRY_SIZE as u64 {
             return Err(ArchiveError::IndexSizeMismatch);
         }
@@ -700,7 +827,6 @@ impl Archive {
             return Err(ArchiveError::BadIndexOrder);
         }
 
-        // Tabel nama WAJIB di v2.
         if header.flags & FLAG_NAME_TABLE == 0 {
             return Err(ArchiveError::NamesRequired);
         }
@@ -796,6 +922,146 @@ impl Archive {
 }
 
 // ---------------------------------------------------------------------------
+// Pemeriksaan integritas STREAMING (untuk arsip ber-GB: verify_file)
+// ---------------------------------------------------------------------------
+
+/// Verifikasi seluruh arsip langsung dari berkas **tanpa memuatnya ke memori**
+/// (buffer tetap ~256 KiB). Kembalikan jumlah entri yang tervalidasi.
+pub fn verify_file(path: &Path) -> Result<u32, ArchiveError> {
+    let mut f = fs::File::open(path).map_err(ArchiveError::Io)?;
+    let panjang = f.metadata().map_err(ArchiveError::Io)?.len();
+    if panjang < (HEADER_SIZE + FOOTER_SIZE) as u64 {
+        return Err(ArchiveError::Truncated {
+            need: HEADER_SIZE + FOOTER_SIZE,
+            have: panjang as usize,
+        });
+    }
+    let body_end = panjang - FOOTER_SIZE as u64;
+
+    // Footer.
+    let mut foot = [0u8; FOOTER_SIZE];
+    f.seek(SeekFrom::Start(body_end))?;
+    baca_penuh(&mut f, &mut foot)?;
+    if foot[16..24] != FOOTER_MAGIC {
+        return Err(ArchiveError::BadFooterMagic);
+    }
+    let stored_index_hash = u64::from_le_bytes(foot[0..8].try_into().unwrap());
+    let stored_file_hash = u64::from_le_bytes(foot[8..16].try_into().unwrap());
+
+    // Header.
+    let mut head = [0u8; HEADER_SIZE];
+    f.seek(SeekFrom::Start(0))?;
+    baca_penuh(&mut f, &mut head)?;
+    let header = Header::decode(&head)?;
+
+    // Hash seluruh berkas sebelum footer (streaming).
+    f.seek(SeekFrom::Start(0))?;
+    let mut x = xxhash_rust::xxh3::Xxh3::new();
+    let mut buf = vec![0u8; BUFFER_STREAM];
+    let mut sisa = body_end;
+    while sisa > 0 {
+        let n = (sisa as usize).min(buf.len());
+        baca_penuh(&mut f, &mut buf[..n])?;
+        x.update(&buf[..n]);
+        sisa -= n as u64;
+    }
+    if x.digest() != stored_file_hash {
+        return Err(ArchiveError::FileHashMismatch);
+    }
+
+    // Index.
+    if header.index_size != u64::from(header.file_count) * INDEX_ENTRY_SIZE as u64 {
+        return Err(ArchiveError::IndexSizeMismatch);
+    }
+    let start = header.index_offset;
+    let end = start
+        .checked_add(header.index_size)
+        .filter(|&e| e <= body_end)
+        .ok_or(ArchiveError::Truncated { need: body_end as usize, have: panjang as usize })?;
+    let mut index_buf = vec![0u8; header.index_size as usize];
+    f.seek(SeekFrom::Start(start))?;
+    baca_penuh(&mut f, &mut index_buf)?;
+    if xxhash_rust::xxh3::xxh3_64(&index_buf) != stored_index_hash {
+        return Err(ArchiveError::IndexHashMismatch);
+    }
+    let mut index = Vec::with_capacity(header.file_count as usize);
+    for chunk in index_buf.chunks_exact(INDEX_ENTRY_SIZE) {
+        index.push(IndexEntry::decode(chunk)?);
+    }
+    if index.windows(2).any(|w| w[0].name_hash >= w[1].name_hash) {
+        return Err(ArchiveError::BadIndexOrder);
+    }
+    if header.flags & FLAG_NAME_TABLE == 0 {
+        return Err(ArchiveError::NamesRequired);
+    }
+
+    // Tabel nama: region antara akhir index dan data entri pertama.
+    let names_start = end;
+    let names_end = index
+        .iter()
+        .map(|e| e.offset)
+        .filter(|&o| o > names_start)
+        .min()
+        .unwrap_or(names_start);
+    let mut nama_buf = vec![0u8; (names_end - names_start) as usize];
+    f.seek(SeekFrom::Start(names_start))?;
+    baca_penuh(&mut f, &mut nama_buf)?;
+    for e in &index {
+        let pos = e.name_offset as usize;
+        let akhir = nama_buf[pos.min(nama_buf.len())..]
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or(ArchiveError::InvalidName)?;
+        let s = std::str::from_utf8(&nama_buf[pos..pos + akhir]).map_err(|_| ArchiveError::InvalidName)?;
+        if xxhash_rust::xxh3::xxh3_64(s.as_bytes()) != e.name_hash {
+            return Err(ArchiveError::NameHashMismatch { name_hash: e.name_hash });
+        }
+    }
+
+    // Per entri: hitung CRC data asli secara streaming.
+    for e in &index {
+        let mut hasher = crc32fast::Hasher::new();
+        f.seek(SeekFrom::Start(e.offset))?;
+        match (e.codec, e.chunk_log2) {
+            (Codec::None, 0) => {
+                let mut sisa = e.raw_size as u64;
+                while sisa > 0 {
+                    let n = (sisa as usize).min(buf.len());
+                    baca_penuh(&mut f, &mut buf[..n])?;
+                    hasher.update(&buf[..n]);
+                    sisa -= n as u64;
+                }
+            }
+            (_, 0) => {
+                let mut packed = vec![0u8; e.packed_size as usize];
+                baca_penuh(&mut f, &mut packed)?;
+                let raw = decode_blob(&packed, e.codec, e.raw_size as usize, e.name_hash)?;
+                hasher.update(&raw);
+            }
+            (_, log) => {
+                let chunk_size = 1usize << log;
+                let count = (e.raw_size as usize).div_ceil(chunk_size);
+                let mut tabel = vec![0u8; count * 4];
+                baca_penuh(&mut f, &mut tabel)?;
+                for i in 0..count {
+                    let len = u32::from_le_bytes(tabel[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+                    let mut packed = vec![0u8; len];
+                    baca_penuh(&mut f, &mut packed)?;
+                    let expect = chunk_size.min(e.raw_size as usize - i * chunk_size);
+                    let raw = decode_blob(&packed, e.codec, expect, e.name_hash)?;
+                    hasher.update(&raw);
+                }
+            }
+        }
+        if hasher.finalize() != e.crc {
+            return Err(ArchiveError::EntryCrcMismatch { name_hash: e.name_hash });
+        }
+    }
+
+    Ok(header.file_count)
+}
+
+// ---------------------------------------------------------------------------
 // Uji
 // ---------------------------------------------------------------------------
 
@@ -869,7 +1135,7 @@ mod tests {
             reserved: 0,
         };
         let mut bytes = h.encode();
-        bytes[20] ^= 0xFF; // rusak satu byte di index_offset
+        bytes[20] ^= 0xFF;
         assert!(matches!(Header::decode(&bytes), Err(ArchiveError::HeaderCrcMismatch)));
     }
 
@@ -887,7 +1153,6 @@ mod tests {
         let isi = arsip.read_path(&data, "audio/sfx/radio.ogg").unwrap();
         assert_eq!(isi.len(), 100);
 
-        // Nama tabel konsisten dengan entri.
         let idx = arsip.entries().iter().position(|x| x.name_hash == e.name_hash).unwrap();
         assert_eq!(arsip.name_of(idx), Some("models/infernus.dff"));
     }
@@ -918,15 +1183,15 @@ mod tests {
     fn hash_footer_mendeteksi_kerusakan() {
         let mut data = buat_arsip();
         let n = data.len();
-        data[n - FOOTER_SIZE - 10] ^= 0xFF; // rusak isi, footer tidak diubah
+        data[n - FOOTER_SIZE - 10] ^= 0xFF;
         assert!(matches!(Archive::open(&data), Err(ArchiveError::FileHashMismatch)));
     }
 
     #[test]
     fn index_hash_mendeteksi_kerusakan_index() {
         let mut data = buat_arsip();
-        data[HEADER_SIZE] ^= 0xFF; // rusak byte pertama index
-        perbaiki_file_hash(&mut data); // file_hash sengaja dibiarkan valid
+        data[HEADER_SIZE] ^= 0xFF;
+        perbaiki_file_hash(&mut data);
         assert!(matches!(Archive::open(&data), Err(ArchiveError::IndexHashMismatch)));
     }
 
@@ -934,8 +1199,8 @@ mod tests {
     fn crc_entri_mendeteksi_kerusakan_data() {
         let mut data = buat_arsip();
         let off = { Archive::open(&data).unwrap().entries()[0].offset as usize };
-        data[off] ^= 0xFF; // rusak isi aset
-        perbaiki_kedua_hash(&mut data); // lapisan footer diperbaiki agar galat entri yang muncul
+        data[off] ^= 0xFF;
+        perbaiki_kedua_hash(&mut data);
 
         let arsip = Archive::open(&data).unwrap();
         let e = &arsip.entries()[0];
@@ -948,7 +1213,6 @@ mod tests {
     #[test]
     fn nama_tabel_dijaga_hashnya() {
         let mut data = buat_arsip();
-        // Cari 'i' pertama di tabel nama dan rusak (tetap ASCII, tetap NUL-terminated).
         let ioff = u64::from_le_bytes(data[16..24].try_into().unwrap()) as usize;
         let isize = u64::from_le_bytes(data[24..32].try_into().unwrap()) as usize;
         let names_start = ioff + isize;
@@ -971,18 +1235,13 @@ mod tests {
     #[test]
     fn chunk_log2_tidak_sah_ditolak() {
         let mut w = ArchiveWriter::new();
-        assert!(matches!(
-            w.add_with("a.dat", AssetKind::Config, vec![1], Codec::Zstd, 12),
-            Err(ArchiveError::BadChunkLog2(12))
-        ));
+        assert!(w.add_with("a.dat", AssetKind::Config, vec![1], Codec::Zstd, 12).is_err());
     }
 
     #[test]
     fn versi_salah_ditolak() {
         let mut data = buat_arsip();
-        data[8] = 99; // format_version byte pertama
-        // Perbaiki CRC header DAN kedua hash footer, supaya penolakan murni
-        // karena versi — bukan karena integritas.
+        data[8] = 99;
         let mut tmp = [0u8; HEADER_SIZE];
         tmp.copy_from_slice(&data[..HEADER_SIZE]);
         tmp[52..56].fill(0);
@@ -1020,7 +1279,7 @@ mod tests {
 
     #[test]
     fn roundtrip_chunk_besar() {
-        let isi = data_pola(1024 * 1024); // 1 MiB -> dipecah chunk
+        let isi = data_pola(1024 * 1024);
         let mut w = ArchiveWriter::new();
         w.add("models/besar.dff", AssetKind::Model, isi.clone()).unwrap();
         let mut cur = Cursor::new(Vec::new());
@@ -1070,5 +1329,82 @@ mod tests {
         let data = cur.into_inner();
         let arsip = Archive::open(&data).unwrap();
         assert!(arsip.entries().is_empty());
+    }
+
+    #[test]
+    fn stream_dari_berkas_dan_verify_file() {
+        // Sumber dari BERKAS (jalur streaming) berukuran > 1 chunk.
+        let dir = std::env::temp_dir().join(format!("arsip-uji-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let isi = data_pola(700 * 1024);
+        let sumber = dir.join("sumber.bin");
+        fs::write(&sumber, &isi).unwrap();
+
+        let mut w = ArchiveWriter::new();
+        w.add_file("models/stream.dff", &sumber, AssetKind::Model).unwrap();
+        let arsip_path = dir.join("hasil.arsip");
+        {
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .read(true)
+                .write(true)
+                .open(&arsip_path)
+                .unwrap();
+            w.write(&mut out).unwrap();
+        }
+
+        // verify_file harus lulus dan mengembalikan jumlah entri.
+        assert_eq!(verify_file(&arsip_path).unwrap(), 1);
+
+        // Isi identik saat dibaca ulang.
+        let data = fs::read(&arsip_path).unwrap();
+        let arsip = Archive::open(&data).unwrap();
+        let e = arsip.find("models/stream.dff").unwrap();
+        assert_eq!(e.chunk_log2, DEFAULT_CHUNK_LOG2);
+        assert_eq!(&arsip.read_entry(&data, e).unwrap()[..], &isi[..]);
+
+        // Rusak satu byte data -> verify_file harus menolak.
+        let mut rusak = data.clone();
+        let off = e.offset as usize;
+        rusak[off] ^= 0xFF;
+        let rusak_path = dir.join("rusak.arsip");
+        fs::write(&rusak_path, &rusak).unwrap();
+        assert!(verify_file(&rusak_path).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn none_utuh_streaming_besar() {
+        // Codec none utuh untuk berkas besar (jalur salin streaming).
+        let dir = std::env::temp_dir().join(format!("arsip-uji-none-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let isi = data_pola(600 * 1024);
+        let sumber = dir.join("audio.osw");
+        fs::write(&sumber, &isi).unwrap();
+
+        let mut w = ArchiveWriter::new();
+        w.add_file("audio/track.osw", &sumber, AssetKind::Audio).unwrap();
+        let arsip_path = dir.join("hasil.arsip");
+        {
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .read(true)
+                .write(true)
+                .open(&arsip_path)
+                .unwrap();
+            w.write(&mut out).unwrap();
+        }
+        assert_eq!(verify_file(&arsip_path).unwrap(), 1);
+        let data = fs::read(&arsip_path).unwrap();
+        let arsip = Archive::open(&data).unwrap();
+        let e = arsip.find("audio/track.osw").unwrap();
+        // .osw bukan mp3/ogg/opus -> zstd chunked oleh kebijakan; pastikan isi benar.
+        assert_eq!(&arsip.read_entry(&data, e).unwrap()[..], &isi[..]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

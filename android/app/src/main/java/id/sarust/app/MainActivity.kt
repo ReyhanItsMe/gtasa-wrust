@@ -66,7 +66,42 @@ class MainActivity : Activity() {
             WindowManager.LayoutParams.FLAG_FULLSCREEN or
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
+        pasangCrashLog()
         showIntroPrixma()
+    }
+
+    /**
+     * Catat crash tak tertangani ke /sarust/logs/crash-<waktu>.txt, dan
+     * beritahu native (folder log + panic hook) lewat nativeInit.
+     */
+    private fun pasangCrashLog() {
+        try {
+            val logs = File(sarustDir(), "logs")
+            logs.mkdirs()
+            System.loadLibrary("sarust")
+            nativeInit(logs.absolutePath)
+        } catch (_: Throwable) {
+        }
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val logs = File(sarustDir(), "logs")
+                logs.mkdirs()
+                val ts = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                    .format(java.util.Date())
+                val sw = java.io.StringWriter()
+                e.printStackTrace(java.io.PrintWriter(sw))
+                File(logs, "crash-$ts.txt").writeText(
+                    "waktu   : $ts\n" +
+                        "thread  : $t\n" +
+                        "stage   : $stage\n" +
+                        "compile : $compiling\n" +
+                        "asal    : $srcPath\n" +
+                        "output  : $dstPath\n\n$sw"
+                )
+            } catch (_: Throwable) {
+            }
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
     }
 
     override fun onResume() {
@@ -361,7 +396,7 @@ class MainActivity : Activity() {
         // ---- Kompiler aset ----
         body.addView(mkText("Kompiler aset", 15f, 0xFFFFFFFF.toInt(), bold = true))
         body.addView(mkText(
-            "Pilih folder asal (isi OBB + modpack) dan folder output, lalu tekan compile.",
+            "Pilih folder asal (isi data modpack) dan folder output, lalu tekan compile.",
             11f, 0xFFB5B5B5.toInt()
         ))
         body.addView(spacer(8))
@@ -481,7 +516,7 @@ class MainActivity : Activity() {
                 srcPath = path
                 srcLabel.text = path
                 if (dstPath.isEmpty()) {
-                    dstPath = File(sarustDir(), "modpack/${File(path).name}").absolutePath
+                    dstPath = File(sarustDir(), "data/sarust").absolutePath
                     dstLabel.text = dstPath
                 }
                 simpanPilihan()
@@ -608,13 +643,13 @@ class MainActivity : Activity() {
 
     /**
      * Buat struktur folder tujuan sesuai spesifikasi:
-     * /storage/emulated/0/sarust/{obb, data, plugins} — kosong tidak apa-apa.
+     * /storage/emulated/0/sarust/{data, logs, plugins} — kosong tidak apa-apa.
      */
     private fun ensureFolders(): Boolean {
         if (!hasFilePermission()) return false
         return try {
             val base = sarustDir()
-            val dirs = listOf(File(base, "obb"), File(base, "data"), File(base, "plugins"))
+            val dirs = listOf(File(base, "data"), File(base, "logs"), File(base, "plugins"))
             dirs.forEach { it.mkdirs() }
             dirs.all { it.isDirectory }
         } catch (e: Exception) {
@@ -624,11 +659,11 @@ class MainActivity : Activity() {
 
     private fun folderStatus(): String {
         val base = sarustDir()
-        val obb = File(base, "obb").isDirectory
         val data = File(base, "data").isDirectory
+        val logs = File(base, "logs").isDirectory
         val plugins = File(base, "plugins").isDirectory
-        return if (obb && data && plugins) {
-            "Folder siap: ${base.absolutePath}\n - obb/   - data/   - plugins/"
+        return if (data && logs && plugins) {
+            "Folder siap: ${base.absolutePath}\n - data/   - logs/   - plugins/"
         } else {
             "Folder belum lengkap (butuh izin akses file)"
         }
@@ -673,18 +708,21 @@ class MainActivity : Activity() {
 
     private fun describeObb(): String {
         if (!hasFilePermission()) {
-            return "OBB: tidak bisa diperiksa (izin belum diberikan)"
+            return "Data modpack: tidak bisa diperiksa (izin belum diberikan)"
         }
-        val obbDir = File(sarustDir(), "obb")
-        if (!obbDir.isDirectory) {
-            return "OBB: folder ${obbDir.absolutePath} belum ada."
+        val dataDir = File(sarustDir(), "data")
+        if (!dataDir.isDirectory) {
+            return "Data modpack: folder ${dataDir.absolutePath} belum ada."
         }
-        val files = obbDir.listFiles()?.sortedBy { it.name } ?: emptyList()
-        if (files.isEmpty()) {
-            return "OBB: folder kosong — jalankan packer lalu salin hasilnya ke sini."
+        val hasil = dataDir.walkTopDown()
+            .maxDepth(2)
+            .filter { it.isFile && it.name.equals("sarust.obb", ignoreCase = true) }
+            .toList()
+        if (hasil.isEmpty()) {
+            return "Data modpack: belum ada sarust.obb — jalankan kompiler di bawah."
         }
-        return files.joinToString("\n", prefix = "OBB ditemukan:\n") {
-            " - ${it.name} (${it.length() / (1024 * 1024)} MB)"
+        return hasil.joinToString("\n", prefix = "Data modpack ditemukan:\n") {
+            " - ${it.parentFile?.name}/${it.name} (${it.length() / (1024 * 1024)} MB)"
         }
     }
 
@@ -706,6 +744,9 @@ class MainActivity : Activity() {
 
     /** Didefinisikan di crates/android-entry (lib "sarust" -> libsarust.so). */
     private external fun nativeEngineVersion(): Int
+
+    /** Siapkan folder log crash native + panic hook (sekali panggil). */
+    private external fun nativeInit(logDir: String)
 
     /** Jalankan kompiler aset: 0 = berhasil, 1 = gagal, 2 = sibuk, 3 = argumen salah. */
     private external fun nativeBuild(src: String, dst: String): Int
