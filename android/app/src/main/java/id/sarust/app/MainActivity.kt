@@ -5,7 +5,11 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -19,6 +23,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -39,8 +44,10 @@ import java.util.Locale
  *   4. Menu Izin          — gerbang izin: belum diberikan -> menu izin;
  *                           sudah diberikan -> "silakan relog" -> menu utama
  *   5. Loading            — modpack, OBB, data mod, engine (folder otomatis dibuat)
- *   6. Menu utama         — "Masuk menu berhasil" + START GAME / LOAD GAME /
- *                           MOD (menyusul) / SETELAN
+ *   6. Gerbang OBB        — belum ada OBB: halaman kompiler + muat ulang
+ *                           (relog); ada OBB: menu game bergaya game acuan
+ *                           (TERUSKAN / MULAI BARU / MUAT / SETELAN) yang
+ *                           memuat aset dari OBB milik user
  *
  * OBB disimpan di Android/obb/id.sarust.app/main.<versi>.id.sarust.app.obb;
  * mod di Android/data/id.sarust.app/files/mods/; save di files/saves/;
@@ -56,10 +63,8 @@ class MainActivity : Activity() {
 
     // Kompiler aset (halaman Setelan).
     private var srcPath: String = ""
-    private var dstPath: String = ""
     private var compiling = false
     private lateinit var srcLabel: TextView
-    private lateinit var dstLabel: TextView
     private lateinit var compileBtn: Button
     private lateinit var compileBar: ProgressBar
     private lateinit var compileStatus: TextView
@@ -101,7 +106,7 @@ class MainActivity : Activity() {
                         "stage   : $stage\n" +
                         "compile : $compiling\n" +
                         "asal    : $srcPath\n" +
-                        "output  : $dstPath\n\n$sw"
+                        "output  : ${obbTargetPath()}\n\n$sw"
                 )
             } catch (_: Throwable) {
             }
@@ -351,7 +356,7 @@ class MainActivity : Activity() {
 
         fun step(i: Int) {
             if (i >= LOADING_STEPS.size) {
-                showMenu()
+                cekDanMasuk()
                 return
             }
             status.text = LOADING_STEPS[i]
@@ -365,61 +370,190 @@ class MainActivity : Activity() {
     // Panggung 6: menu utama
     // =====================================================================
 
-    private fun showMenu() {
+    // =====================================================================
+    // Panggung 6: menu game (gaya game acuan; aset dari OBB milik user)
+    // =====================================================================
+
+    /**
+     * Gerbang masuk setelah loading:
+     * - OBB belum ada  -> halaman kompiler (nyatu dengan muat ulang/relog)
+     * - OBB terdeteksi -> menu game yang sudah memuat aset dari OBB
+     */
+    private fun cekDanMasuk() {
+        if (deteksiObb() != null) showMenuGame() else showPageKompiler()
+    }
+
+    private data class AsetGame(val latar: String?, val tombol: String?)
+
+    private fun showMenuGame() {
         stage = Stage.MENU
-        muatPilihan()
-        val root = baseLayout()
-        root.gravity = Gravity.CENTER_HORIZONTAL
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+        val rootMuat = baseLayout()
+        rootMuat.gravity = Gravity.CENTER
+        rootMuat.addView(mkText("Memuat aset menu…", 14f, 0xFFE0E0E0.toInt()))
+        setContentView(rootMuat)
+        Thread {
+            val aset = muatAsetGame()
+            runOnUiThread { gambarMenuGame(aset) }
+        }.start()
+    }
+
+    /** Cari & dekode aset UI dari OBB — nama ditemukan saat runtime. */
+    private fun muatAsetGame(): AsetGame {
+        val obb = deteksiObb() ?: return AsetGame(null, null)
+        return try {
+            System.loadLibrary("sarust")
+            val polaLatar = listOf("loadsc", "splash", "title", "menu", "front", "loading")
+            val polaTombol = listOf("btn", "button", "fegen", "panl", "panel", "play")
+            var latar: Triple<Int, String, String>? = null
+            var tombol: Triple<Int, String, String>? = null
+            for (db in nativeAsetDb(obb.absolutePath).lines().filter { it.isNotBlank() }) {
+                for (n in nativeAsetDaftarTekstur(obb.absolutePath, db).lines().filter { it.isNotBlank() }) {
+                    val ln = n.lowercase()
+                    polaLatar.forEachIndexed { i, p ->
+                        if (ln.contains(p) && (latar == null || i < latar!!.first)) {
+                            latar = Triple(i, db, n)
+                        }
+                    }
+                    polaTombol.forEachIndexed { i, p ->
+                        if (ln.contains(p) && (tombol == null || i < tombol!!.first)) {
+                            tombol = Triple(i, db, n)
+                        }
+                    }
+                }
+            }
+            fun muat(k: Triple<Int, String, String>?): String? {
+                if (k == null) return null
+                val out = File(cacheDir, "aset-${k.third}.png")
+                if (out.isFile && out.length() > 0) return out.absolutePath
+                val rc = nativeAsetTeksturPng(obb.absolutePath, k.second, k.third, out.absolutePath)
+                return if (rc == 0) out.absolutePath else null
+            }
+            AsetGame(muat(latar), muat(tombol))
+        } catch (t: Throwable) {
+            AsetGame(null, null)
         }
+    }
 
-        body.addView(spacer(8))
-        body.addView(mkText("SARUST", 34f, 0xFFFFFFFF.toInt(), bold = true))
-        body.addView(mkText("Masuk menu berhasil", 11f, 0xFF8CE99A.toInt()))
-        body.addView(spacer(14))
+    private fun gambarMenuGame(aset: AsetGame) {
+        val root = FrameLayout(this)
 
-        // Status OBB — nama standar main.<versi>.id.sarust.app.obb
-        val obb = deteksiObb()
-        if (obb != null) {
-            body.addView(mkText(
-                "OBB terdeteksi : ${obb.name}  (${fmtSize(obb.length())})",
-                13f, 0xFF8CE99A.toInt(), bold = true
+        // Latar: tekstur dari OBB bila ada, else warna gelap polos.
+        if (aset.latar != null) {
+            root.addView(ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setImageBitmap(BitmapFactory.decodeFile(aset.latar))
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             ))
         } else {
-            body.addView(mkText(
-                "OBB TIDAK TERDETEKSI — jalankan kompiler dulu (menu Setelan).",
-                13f, 0xFFFF6B6B.toInt(), bold = true
+            root.addView(View(this).apply {
+                setBackgroundColor(0xFF15171D.toInt())
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             ))
         }
-        val modCount = scanMods().size
-        body.addView(mkText(
-            "Mod terdeteksi : $modCount berkas di data .../files/mods/",
-            11f, 0xFFB5B5B5.toInt()
-        ))
-        body.addView(spacer(18))
 
-        body.addView(btnMenu("START GAME") { showPageGame() })
-        body.addView(spacer(10))
-        body.addView(btnMenu("LOAD GAME") { showPageLoad() })
-        body.addView(spacer(10))
-        body.addView(btnMenu("MOD — menyusul") {
-            toast("Menu mod sedang disiapkan — menyusul di iterasi berikutnya.")
+        val isi = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        }
+        isi.addView(View(this), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+
+        val baris = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        baris.addView(btnGame("TERUSKAN", aset.tombol) { showPageGame() })
+        baris.addView(btnGame("MULAI BARU", aset.tombol) { showPageGame() })
+        baris.addView(btnGame("MUAT PERMAINAN", aset.tombol) { showPageLoad() })
+        baris.addView(btnGame("SETELAN", aset.tombol) { showPageSetelan() })
+        isi.addView(baris)
+        isi.addView(spacer(6))
+        isi.addView(btnMenu("MOD — menyusul") {
+            toast("Menu mod sedang disiapkan — menyusul.")
         })
-        body.addView(spacer(10))
-        body.addView(btnMenu("SETELAN") { showPageSetelan() })
-        body.addView(spacer(18))
-        body.addView(mkText(
-            "loader & engine otomatis termuat dari APK — data cukup berisi mod",
-            9f, 0xFF777777.toInt()
+        isi.addView(spacer(10))
+        isi.addView(mkText(
+            "Masuk menu berhasil — aset dimuat dari OBB milikmu",
+            10f, 0xFFDDDDDD.toInt()
+        ))
+        isi.addView(spacer(12))
+
+        root.addView(isi, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        scroll.addView(body)
-        root.addView(scroll)
+        // Penanda kecil milik kita (kiri atas).
+        root.addView(mkText("sarust", 12f, 0xFF8CE99A.toInt(), bold = true),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                setMargins(dp(16), dp(12), 0, 0)
+            })
+
         setContentView(root)
         cobaFontObb(root)
+    }
+
+    /** Tombol menu bergaya game: panel belah-dua (atau tekstur tombol dari OBB). */
+    private fun btnGame(label: String, bgPath: String?, onClick: () -> Unit): FrameLayout {
+        val wrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(300), dp(64)).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+        val lpIsi = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+        if (bgPath != null) {
+            wrap.addView(ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setImageBitmap(BitmapFactory.decodeFile(bgPath))
+            }, lpIsi)
+        } else {
+            wrap.addView(PanelView(this, 0xFFDCDCDC.toInt(), 0xFF8F8F8F.toInt()), lpIsi)
+        }
+        wrap.addView(
+            mkText(label, 15f, 0xFF141414.toInt(), bold = true),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+        wrap.setOnClickListener { onClick() }
+        return wrap
+    }
+
+    /** Panel tombol belah-dua diagonal (fallback bila tekstur tombol tidak ada). */
+    private class PanelView(
+        context: android.content.Context,
+        private val muda: Int,
+        private val tua: Int,
+    ) : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val p = Paint()
+            p.color = tua
+            canvas.drawRect(0f, 0f, w, h, p)
+            p.color = muda
+            val path = Path()
+            path.moveTo(0f, 0f)
+            path.lineTo(w * 0.55f, 0f)
+            path.lineTo(w * 0.35f, h)
+            path.lineTo(0f, h)
+            path.close()
+            canvas.drawPath(path, p)
+        }
     }
 
     // =====================================================================
@@ -454,7 +588,7 @@ class MainActivity : Activity() {
                 11f, 0xFFB5B5B5.toInt()
             ))
             body.addView(spacer(14))
-            body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+            body.addView(btnMenu("KEMBALI KE MENU") { showMenuGame() })
             return
         }
 
@@ -492,7 +626,7 @@ class MainActivity : Activity() {
             12f, 0xFFB5B5B5.toInt()
         ))
         body.addView(spacer(18))
-        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenuGame() })
         root.addView(body)
         setContentView(root)
     }
@@ -536,7 +670,7 @@ class MainActivity : Activity() {
         body.addView(spacer(16))
         body.addView(btnMenu("MUAT ULANG") { showPageLoad() })
         body.addView(spacer(8))
-        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenuGame() })
         scroll.addView(body)
         root.addView(scroll)
         setContentView(root)
@@ -605,7 +739,7 @@ class MainActivity : Activity() {
         body.addView(spacer(8))
         body.addView(btnMenu("PERIKSA ULANG") { refreshStatus() })
         body.addView(spacer(8))
-        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        body.addView(btnMenu("KEMBALI KE MENU") { showMenuGame() })
         body.addView(spacer(10))
 
         scroll.addView(body)
@@ -734,6 +868,10 @@ class MainActivity : Activity() {
     // Halaman: Kompiler data modpack -> main.<versi>.id.sarust.app.obb
     // =====================================================================
 
+    // =====================================================================
+    // Halaman: Kompiler data modpack (nyatu dengan muat ulang/relog)
+    // =====================================================================
+
     private fun showPageKompiler() {
         muatPilihan()
         val root = baseLayout()
@@ -745,17 +883,29 @@ class MainActivity : Activity() {
         }
 
         body.addView(spacer(8))
-        body.addView(mkText("Kompiler data modpack", 20f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(mkText("Kompiler data modpack", 22f, 0xFFFFFFFF.toInt(), bold = true))
+        body.addView(spacer(6))
+        val obb = deteksiObb()
+        if (obb == null) {
+            body.addView(mkText(
+                "OBB belum ada — jalankan compile, lalu tekan MUAT ULANG (RELOG).",
+                12f, 0xFFFFB86B.toInt(), bold = true
+            ))
+        } else {
+            body.addView(mkText(
+                "OBB terdeteksi: ${obb.name} — compile ulang akan menimpanya.",
+                11f, 0xFF8CE99A.toInt()
+            ))
+        }
+        body.addView(spacer(4))
         body.addView(mkText(
-            "Pilih folder asal (isi data modpack). Hasil otomatis bernama\n" +
-                "main.<versi>.id.sarust.app.obb dan disimpan di folder OBB aplikasi.",
+            "Hasil selalu bernama main.<versi>.id.sarust.app.obb dan langsung\n" +
+                "disimpan ke Android/obb/id.sarust.app/ — tanpa pilih output.",
             11f, 0xFFB5B5B5.toInt()
         ))
-        body.addView(spacer(8))
+        body.addView(spacer(10))
 
         body.addView(folderRow("Asal  :", REQ_PICK_SRC))
-        body.addView(spacer(4))
-        body.addView(folderRow("Output:", REQ_PICK_DST))
         body.addView(spacer(8))
 
         compileBtn = Button(this).apply {
@@ -776,18 +926,20 @@ class MainActivity : Activity() {
             textSize = 11f
             setTextColor(0xFFE0E0E0.toInt())
             gravity = Gravity.START
-            text = "Siap."
+            text = "Siap. Folder asal = isi data modpack (mis. Android/data/<paket>/files)."
             layoutParams = LinearLayout.LayoutParams(dp(640), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         body.addView(compileStatus)
-        body.addView(spacer(10))
-        body.addView(btnMenu("KEMBALI KE MENU") { showMenu() })
+        body.addView(spacer(12))
+
+        body.addView(btnMenu("MUAT ULANG (RELOG)") { cekDanMasuk() })
+        body.addView(spacer(8))
+        body.addView(btnMenu("SETELAN") { showPageSetelan() })
         body.addView(spacer(10))
 
         scroll.addView(body)
         root.addView(scroll)
         setContentView(root)
-        refreshStatus()
     }
 
     /** Satu baris pemilih folder: label + path + tombol Pilih. */
@@ -810,9 +962,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         // Isi dari nilai tersimpan bila ada, lalu ikat ke field untuk pembaruan.
-        val tersimpan = if (reqCode == REQ_PICK_SRC) srcPath else dstPath
-        pathView.text = if (tersimpan.isEmpty()) "(belum dipilih)" else tersimpan
-        if (reqCode == REQ_PICK_SRC) srcLabel = pathView else dstLabel = pathView
+        pathView.text = if (srcPath.isEmpty()) "(belum dipilih)" else srcPath
+        srcLabel = pathView
         row.addView(pathView)
         row.addView(Button(this).apply {
             text = "Pilih"
@@ -849,15 +1000,6 @@ class MainActivity : Activity() {
             REQ_PICK_SRC -> {
                 srcPath = path
                 srcLabel.text = path
-                if (dstPath.isEmpty()) {
-                    dstPath = obbTargetPath()
-                    dstLabel.text = dstPath
-                }
-                simpanPilihan()
-            }
-            REQ_PICK_DST -> {
-                dstPath = path
-                dstLabel.text = path
                 simpanPilihan()
             }
         }
@@ -880,12 +1022,11 @@ class MainActivity : Activity() {
     private fun prefs(): SharedPreferences = getSharedPreferences("sarust", MODE_PRIVATE)
 
     private fun simpanPilihan() {
-        prefs().edit().putString("src", srcPath).putString("dst", dstPath).apply()
+        prefs().edit().putString("src", srcPath).apply()
     }
 
     private fun muatPilihan() {
         srcPath = prefs().getString("src", "") ?: ""
-        dstPath = prefs().getString("dst", "") ?: ""
     }
 
     private fun mulaiCompile() {
@@ -898,10 +1039,10 @@ class MainActivity : Activity() {
             compileStatus.text = "Folder asal belum dipilih / tidak ditemukan."
             return
         }
-        if (dstPath.isEmpty()) {
-            compileStatus.text = "Folder output belum dipilih."
-            return
-        }
+        // Output selalu ke folder OBB aplikasi dengan nama standar — tanpa
+        // pilihan; folder dibuat otomatis bila belum ada.
+        File(obbDir()).mkdirs()
+        val tujuan = obbTargetPath()
         compiling = true
         compileBtn.isEnabled = false
         compileBar.progress = 0
@@ -911,7 +1052,7 @@ class MainActivity : Activity() {
         Thread {
             val rc = try {
                 System.loadLibrary("sarust")
-                nativeBuild(srcPath, dstPath)
+                nativeBuild(srcPath, tujuan)
             } catch (t: Throwable) {
                 -1
             }
@@ -1085,6 +1226,20 @@ class MainActivity : Activity() {
 
     /** Ekstrak satu aset dari OBB ke berkas tujuan: 0 = berhasil. */
     private external fun nativeAsetEkstrak(obbPath: String, nama: String, keluar: String): Int
+
+    /** Daftar basis database tekstur di OBB (dipisah baris). */
+    private external fun nativeAsetDb(obbPath: String): String
+
+    /** Daftar nama tekstur dalam satu database (dipisah baris). */
+    private external fun nativeAsetDaftarTekstur(obbPath: String, db: String): String
+
+    /** Dekode satu tekstur dari OBB menjadi PNG: 0 = berhasil. */
+    private external fun nativeAsetTeksturPng(
+        obbPath: String,
+        db: String,
+        nama: String,
+        keluar: String,
+    ): Int
 
     // =====================================================================
     // Pembantu tampilan

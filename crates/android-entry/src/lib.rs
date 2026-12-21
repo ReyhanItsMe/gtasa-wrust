@@ -287,6 +287,114 @@ fn ekstrak_aset(obb: &str, nama: &str, keluar: &str) -> Result<(), String> {
     std::fs::write(keluar, data.as_ref()).map_err(|e| e.to_string())
 }
 
+
+/// `Java_id_sarust_app_MainActivity_nativeAsetDb` — daftar basis database
+/// tekstur di OBB (mis. `texdb/gta3` untuk `texdb/gta3.txt`), dipisah baris.
+#[no_mangle]
+pub extern "system" fn Java_id_sarust_app_MainActivity_nativeAsetDb<'a>(
+    mut env: JNIEnv<'a>,
+    _this: JClass,
+    obb: JString<'a>,
+) -> JString<'a> {
+    let obb: String = match env.get_string(&obb) {
+        Ok(s) => s.into(),
+        Err(_) => return env.new_string("").unwrap(),
+    };
+    let hasil = daftar_db(&obb).unwrap_or_default();
+    env.new_string(hasil.join("\n")).unwrap()
+}
+
+/// `Java_id_sarust_app_MainActivity_nativeAsetDaftarTekstur` — daftar nama
+/// tekstur dalam satu database (dibaca dari master `.txt` milik user).
+#[no_mangle]
+pub extern "system" fn Java_id_sarust_app_MainActivity_nativeAsetDaftarTekstur<'a>(
+    mut env: JNIEnv<'a>,
+    _this: JClass,
+    obb: JString<'a>,
+    db: JString<'a>,
+) -> JString<'a> {
+    let obb: String = match env.get_string(&obb) {
+        Ok(s) => s.into(),
+        Err(_) => return env.new_string("").unwrap(),
+    };
+    let db: String = match env.get_string(&db) {
+        Ok(s) => s.into(),
+        Err(_) => return env.new_string("").unwrap(),
+    };
+    let hasil = daftar_tekstur(&obb, &db).unwrap_or_default();
+    env.new_string(hasil.join("\n")).unwrap()
+}
+
+/// `Java_id_sarust_app_MainActivity_nativeAsetTeksturPng` — dekode satu
+/// tekstur dari OBB menjadi PNG di `keluar`. 0 = berhasil, 1 = gagal,
+/// 3 = argumen tidak sah.
+#[no_mangle]
+pub extern "system" fn Java_id_sarust_app_MainActivity_nativeAsetTeksturPng(
+    mut env: JNIEnv,
+    _this: JClass,
+    obb: JString,
+    db: JString,
+    nama: JString,
+    keluar: JString,
+) -> jint {
+    let mut amb = |s: &JString| -> Option<String> { env.get_string(s).ok().map(|v| v.into()) };
+    let (obb, db, nama, keluar) = match (amb(&obb), amb(&db), amb(&nama), amb(&keluar)) {
+        (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
+        _ => return 3,
+    };
+    if obb.trim().is_empty() || db.trim().is_empty() || nama.trim().is_empty() || keluar.trim().is_empty() {
+        return 3;
+    }
+    match simpan_tekstur_png(&obb, &db, &nama, &keluar) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// Basis database tekstur di arsip: entri `texdb/*.txt` -> `texdb/<nama>`.
+fn daftar_db(obb: &str) -> Result<Vec<String>, String> {
+    let f = std::fs::File::open(obb).map_err(|e| e.to_string())?;
+    let mmap = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| e.to_string())?;
+    let arsip = sarust_archive::Archive::open(&mmap).map_err(|e| e.to_string())?;
+    let mut db: Vec<String> = arsip
+        .names()
+        .iter()
+        .filter_map(|n| {
+            let l = n.to_lowercase();
+            if l.starts_with("texdb/") && l.ends_with(".txt") {
+                Some(n[..n.len() - 4].to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    db.sort();
+    db.dedup();
+    Ok(db)
+}
+
+/// Nama tekstur dalam satu database (dari master `.txt`, runtime, bukan
+/// hardcode).
+fn daftar_tekstur(obb: &str, db: &str) -> Result<Vec<String>, String> {
+    let pustaka = sarust_assets::Pustaka::buka(std::path::Path::new(obb)).map_err(|e| e.to_string())?;
+    let database = pustaka.muat_database(db).map_err(|e| e.to_string())?;
+    Ok(database.entri().iter().map(|e| e.nama.clone()).collect())
+}
+
+/// Dekode tekstur (mip 0) ke RGBA lalu simpan sebagai PNG.
+fn simpan_tekstur_png(obb: &str, db: &str, nama: &str, keluar: &str) -> Result<(), String> {
+    let pustaka = sarust_assets::Pustaka::buka(std::path::Path::new(obb)).map_err(|e| e.to_string())?;
+    let database = pustaka.muat_database(db).map_err(|e| e.to_string())?;
+    let t = database.muat_tekstur(nama).map_err(|e| e.to_string())?;
+    let file = std::fs::File::create(keluar).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(file, t.lebar, t.tinggi);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&t.rgba).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,4 +412,54 @@ mod tests {
         assert_eq!(TOTAL.load(Ordering::Relaxed), 9);
         assert_eq!(*FASE.lock().unwrap(), "memproses");
     }
+
+    fn arsip_demo_texdb() -> Vec<u8> {
+        use sarust_archive::{ArchiveWriter, AssetKind};
+        use sarust_assets::texdb::{hash_nama, tulis_toc, Listing, ENC_RGBA8888};
+        use std::io::Cursor;
+
+        let px: Vec<u8> = (0..16).collect();
+        let mut dat = Vec::new();
+        let l = Listing {
+            hash: hash_nama("menu_bg"),
+            encoding: ENC_RGBA8888,
+            lebar: 2,
+            tinggi_mask: 2 | 0x8000,
+            ukuran_terkompres: 16,
+            indikator_rle: 0,
+        };
+        l.tulis(&mut dat);
+        dat.extend_from_slice(&px);
+        let txt = b"cat=demo\n\"menu_bg\" width=2 height=2\n";
+        let toc = tulis_toc(&[0], dat.len() as u32);
+
+        let mut w = ArchiveWriter::new();
+        w.add("texdb/demo.txt", AssetKind::Texture, txt.to_vec()).unwrap();
+        w.add("texdb/demo.etc.toc", AssetKind::Texture, toc).unwrap();
+        w.add("texdb/demo.etc.dat", AssetKind::Texture, dat).unwrap();
+        let mut out = Cursor::new(Vec::new());
+        w.write(&mut out).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn uji_daftar_db_dan_tekstur() {
+        let dir = std::env::temp_dir().join(format!("sarust-uji-db-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let obb = dir.join("demo.obb");
+        std::fs::write(&obb, arsip_demo_texdb()).unwrap();
+
+        let db = daftar_db(obb.to_str().unwrap()).unwrap();
+        assert_eq!(db, vec!["texdb/demo".to_string()]);
+        let nama = daftar_tekstur(obb.to_str().unwrap(), "texdb/demo").unwrap();
+        assert_eq!(nama, vec!["menu_bg".to_string()]);
+
+        let png = dir.join("menu_bg.png");
+        simpan_tekstur_png(obb.to_str().unwrap(), "texdb/demo", "menu_bg", png.to_str().unwrap())
+            .unwrap();
+        let isi = std::fs::read(&png).unwrap();
+        assert!(isi.len() > 8 && &isi[..8] == b"\x89PNG\r\n\x1a\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
 }

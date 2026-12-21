@@ -18,3 +18,5 @@ jni = "0.21"
 sarust-packer.workspace = true
 sarust-archive.workspace = true
 memmap2.workspace = true
+sarust-assets.workspace = true
+png = "0.17"

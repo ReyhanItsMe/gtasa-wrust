@@ -78,21 +78,27 @@ dalam APK.
 
 ## Menu & kompiler di dalam aplikasi
 
-Menu utama APK sarust: **START GAME** (loading data → halaman gameplay),
-**LOAD GAME** (deteksi data save), **MOD** (menyusul), dan **SETELAN**
-(info, muat aset/font dari OBB, kompiler, izin).
+Alur masuk setelah loading:
 
-Kompiler aset ada di **Setelan → Kompiler data modpack** — pilih folder asal
-(**data modpack**, mis. salinan `Android/data/<paket>/files`), lalu tekan
-**Mulai compile** (ada progress + status per berkas). Hasilnya otomatis:
+- **OBB belum ada** → halaman **Kompiler data modpack** (nyatu dengan tombol
+  *MUAT ULANG (RELOG)* — tekan setelah compile selesai).
+- **OBB terdeteksi** → **menu game** bergaya game acuan: tombol **TERUSKAN** /
+  **MULAI BARU** (loading data → halaman gameplay), **MUAT PERMAINAN**
+  (deteksi data save), **SETELAN**, dan **MOD** (menyusul). Latar & tombol
+  diambil **dari aset di OBB milik user** (nama tekstur ditemukan saat
+  runtime); bila tidak ada, fallback ke desain sendiri.
+
+Kompiler: pilih **folder asal** (isi data modpack, mis. salinan
+`Android/data/<paket>/files`) saja — **tanpa pilihan output**. Hasil selalu:
 
 - nama: **`main.<versi>.id.sarust.app.obb`** (penamaan OBB standar Android,
-  `<versi>` = versionCode aplikasi)
+  `<versi>` = versionCode; folder dibuat otomatis)
 - lokasi: **`Android/obb/id.sarust.app/`**
 - bonus: `build-report.txt`
 
-Bila OBB belum ada, menu menampilkan **"OBB TIDAK TERDETEKSI"**. Jika aplikasi
-crash, catatannya ditulis ke `sarust/logs/` (crash-*.txt / panic-*.txt).
+Bila OBB belum ada, halaman kompiler menampilkan pemberitahuan; tekan
+**MUAT ULANG (RELOG)** untuk masuk menu setelah compile. Jika aplikasi crash,
+catatannya ditulis ke `sarust/logs/` (crash-*.txt / panic-*.txt).
 
 **Struktur di perangkat:**
 
@@ -101,7 +107,7 @@ crash, catatannya ditulis ke `sarust/logs/` (crash-*.txt / panic-*.txt).
 └── main.<versi>.id.sarust.app.obb        hasil kompiler (arsip sarust)
 /storage/emulated/0/Android/data/id.sarust.app/files/
 ├── mods/     mod biasa (.so, .cfg, .dff, .txd, .dll, .zip, ...) — di-scan otomatis
-└── saves/    data save — dideteksi halaman LOAD GAME
+└── saves/    data save — dideteksi halaman MUAT PERMAINAN
 /storage/emulated/0/sarust/
 └── logs/     crash-*.txt dan panic-*.txt (otomatis bila ada crash)
 ```

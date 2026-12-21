@@ -395,7 +395,9 @@ version = "0.1.0"
 dependencies = [
  "jni",
  "memmap2",
+ "png",
  "sarust-archive",
+ "sarust-assets",
  "sarust-packer",
 ]
 
