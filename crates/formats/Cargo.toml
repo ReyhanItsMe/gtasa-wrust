@@ -1,0 +1,13 @@
+[package]
+name = "sarust-formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Parser format data (DFF, TXD, COL, IMG, IDE, IPL, IFP)"
+
+[lib]
+path = "src/lib.rs"
+
+# M2: binrw/zerocopy ditambahkan saat parser nyata ditulis.
+[dependencies]

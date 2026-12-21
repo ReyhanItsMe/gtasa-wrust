@@ -1,0 +1,14 @@
+[package]
+name = "sarust-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Engine sarust: render, fisika, audio, streaming, skrip, menu"
+
+[lib]
+path = "src/lib.rs"
+
+# M2: wgpu + winit (uji di PC lebih dulu), sarust-formats.
+# M4: rapier3d (fisika), kira (audio).
+[dependencies]

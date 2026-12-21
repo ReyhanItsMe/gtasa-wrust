@@ -1,0 +1,36 @@
+# === Build Rust ===
+/target/
+**/*.rs.bk
+
+# === Android / Gradle ===
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties
+android/.kotlin/
+*.iml
+.idea/
+.kotlin/
+
+# === Keystore dan rahasia — JANGAN PERNAH masuk repo ===
+*.jks
+*.keystore
+keystore.properties
+*.pem
+
+# === Data game dan aset pihak ketiga — dilarang masuk repo (docs/clean-room.md) ===
+*.obb
+*.apk
+*.dff
+*.txd
+*.img
+*.ifp
+*.col
+/assets/
+/modpack/
+/obb/
+
+# === Lain-lain ===
+*.log
+.DS_Store

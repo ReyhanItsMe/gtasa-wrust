@@ -1,0 +1,15 @@
+[package]
+name = "contoh-mod"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Contoh plugin sarust (cdylib) — kerangka untuk modder"
+
+[lib]
+name = "contoh_mod"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+sarust-plugin-api.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "sarust-packer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Packer CLI (PC): mengemas folder aset mentah menjadi OBB sarust"
+
+[[bin]]
+name = "sarust-packer"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+sarust-archive.workspace = true

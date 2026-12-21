@@ -1,0 +1,14 @@
+[package]
+name = "sarust-archive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Format arsip OBB sarust (dipakai packer dan loader engine)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+crc32fast.workspace = true
+xxhash-rust.workspace = true

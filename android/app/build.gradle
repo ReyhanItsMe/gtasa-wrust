@@ -1,0 +1,60 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+}
+
+// Penandatanganan rilis: keystore dibaca dari environment (CI: GitHub Secrets).
+// Tanpa env ini, build rilis memakai keystore debug — cukup untuk pengembangan.
+def keystoreB64 = System.getenv("SARUST_KEYSTORE_B64")
+def keystoreFile = null
+if (keystoreB64 != null && !keystoreB64.isEmpty()) {
+    keystoreFile = new File(buildDir, "ci-keystore.jks")
+    keystoreFile.bytes = Base64.getDecoder().decode(keystoreB64)
+}
+
+android {
+    namespace "id.sarust.app"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "id.sarust.app"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "0.1.0"
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (keystoreFile != null) {
+            create("release") {
+                storeFile keystoreFile
+                storePassword System.getenv("SARUST_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("SARUST_KEY_ALIAS")
+                keyPassword System.getenv("SARUST_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystoreFile != null ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+// Sengaja tanpa dependensi eksternal: layar setup memakai framework Android
+// murni supaya rantai build M0 tetap sederhana dan cepat.
+dependencies {
+}

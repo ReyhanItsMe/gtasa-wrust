@@ -1,0 +1,16 @@
+[package]
+name = "sarust-android-entry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Entrypoint Android (cdylib): JNI + android-activity"
+
+[lib]
+# Nama lib "sarust" -> libsarust.so, dimuat via System.loadLibrary("sarust").
+name = "sarust"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# M2+: android-activity + android_logger; sarust-engine.
+[dependencies]

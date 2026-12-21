@@ -1,0 +1,112 @@
+# Job mengikuti PRD bagian 14 — job Android (cargo-ndk + Gradle)
+# dan job packer untuk Windows dan Linux, cache Swatinem/rust-cache,
+# hasil sebagai artifact. Tidak ada aset pihak ketiga yang pernah masuk CI.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Uji workspace (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build seluruh workspace
+        run: cargo build --workspace --all-targets
+
+      - name: Jalankan tes
+        run: cargo test --workspace
+
+  packer:
+    name: Packer (${{ matrix.os }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: sarust-packer-linux-x86_64
+            binary: target/release/sarust-packer
+          - os: windows-latest
+            artifact: sarust-packer-windows-x86_64
+            binary: target/release/sarust-packer.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build packer (release)
+        run: cargo build --release -p sarust-packer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error
+
+  android:
+    name: APK Android (arm64-v8a)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Pasang cargo-ndk
+        run: cargo install cargo-ndk
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26c
+          add-to-path: false
+
+      - name: Build native lib sarust (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cargo ndk --target arm64-v8a build --release -p sarust-android-entry
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libsarust.so android/app/src/main/jniLibs/arm64-v8a/
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.5"
+
+      - name: Build APK (debug)
+        working-directory: android
+        run: gradle :app:assembleDebug --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sarust-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
