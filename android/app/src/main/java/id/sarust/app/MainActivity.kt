@@ -633,7 +633,7 @@ class MainActivity : Activity() {
 
     /** Folder OBB milik aplikasi: Android/obb/id.sarust.app/. */
     private fun obbDir(): File =
-        externalObbDirs?.firstOrNull()
+        getExternalObbDirs()?.firstOrNull()
             ?: File(Environment.getExternalStorageDirectory(), "Android/obb/$packageName")
 
     /** Folder data milik aplikasi: Android/data/id.sarust.app/files/. */
@@ -1080,6 +1080,12 @@ class MainActivity : Activity() {
 
     /** Ringkasan hasil build terakhir. */
     private external fun nativeBuildSummary(): String
+
+    /** Cari nama aset di OBB yang mengandung `pola` (dipisah baris). */
+    private external fun nativeAsetCari(obbPath: String, pola: String): String
+
+    /** Ekstrak satu aset dari OBB ke berkas tujuan: 0 = berhasil. */
+    private external fun nativeAsetEkstrak(obbPath: String, nama: String, keluar: String): Int
 
     // =====================================================================
     // Pembantu tampilan
