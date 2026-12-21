@@ -103,10 +103,30 @@ jobs:
 
       - name: Build APK (debug)
         working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
         run: gradle :app:assembleDebug --stacktrace
+
+      # Release ditandatangani dengan keystore dari GitHub Secrets
+      # (lihat docs/signing.md). Tanpa secret, fallback ke tanda tangan debug.
+      - name: Build APK (release, ditandatangani)
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          SARUST_KEYSTORE_B64: ${{ secrets.SARUST_KEYSTORE_B64 }}
+          SARUST_KEYSTORE_PASSWORD: ${{ secrets.SARUST_KEYSTORE_PASSWORD }}
+          SARUST_KEY_ALIAS: ${{ secrets.SARUST_KEY_ALIAS }}
+          SARUST_KEY_PASSWORD: ${{ secrets.SARUST_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: sarust-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sarust-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
