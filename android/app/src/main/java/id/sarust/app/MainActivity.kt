@@ -1041,7 +1041,7 @@ class MainActivity : Activity() {
         }
         // Output selalu ke folder OBB aplikasi dengan nama standar — tanpa
         // pilihan; folder dibuat otomatis bila belum ada.
-        File(obbDir()).mkdirs()
+        obbDir().mkdirs()
         val tujuan = obbTargetPath()
         compiling = true
         compileBtn.isEnabled = false
